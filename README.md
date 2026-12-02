@@ -115,6 +115,7 @@ Do not see it? Click once into the game window and make sure no other mod menu i
 | Black screen / picture freezes / screen flickers and the game dies | GPU hang (the driver resets). Restart the game. If it happens again and again, reboot the PC. |
 | Freezes in the prison scene of **New Game** | Known problem on RX 580. Save often; loading an existing save skips that scene. |
 | Invisible NPC faces, arms covered in coloured noise, mouths that do not move | Seen on a NVIDIA card (Quadro P2000) and being worked on, see [`rx580/NVIDIA-2026-12-02.md`](rx580/NVIDIA-2026-12-02.md). The title's skinning and morphing passes are compute pipelines the driver refuses (`host pipeline refused error=... 0x80070057`); the log now says what each one asks for, and `VICTORY_PIPELINE_DUMP=1` writes the refused shaders to the cache folder for a fix. |
+| `... l'exécution de scripts est désactivée sur ce système` / `running scripts is disabled on this system` | PowerShell blocks `.ps1` files by default (this has nothing to do with the build). Run `powershell -ExecutionPolicy Bypass -File .\rx580\run_rx580.ps1 -GameDir D:\...`, or in the window you use `Set-ExecutionPolicy -Scope Process Bypass`. A zip that came from the browser also needs `Unblock-File .\rx580\run_rx580.ps1`. |
 | Crash while loading with FSR | Switch the upscaler back to **Title 2/3 (Default)** |
 | Mod menu does not appear | Num Lock on, click into the game window, close any other mod menu |
 

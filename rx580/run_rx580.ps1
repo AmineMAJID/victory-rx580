@@ -23,8 +23,9 @@ param(
     [switch]$PipelineDump    # write a refused pipeline's shaders to the cache folder, for a fix (NVIDIA refusals)
 )
 $game = Join-Path $GameDir 'game_scarlett_master.exe'
-if (-not (Test-Path $game)) { throw "no game_scarlett_master.exe in $GameDir" }
-if (-not (Test-Path $Exe)) { throw "no $Exe, build it first: cargo build --release" }
+# -LiteralPath: a folder such as "[GTA6] ..." is otherwise read as a wildcard.
+if (-not (Test-Path -LiteralPath $game)) { throw "no game_scarlett_master.exe in $GameDir" }
+if (-not (Test-Path -LiteralPath $Exe)) { throw "no $Exe, build it first: cargo build --release" }
 if (-not $DryRun -and (Get-Process victory -ErrorAction SilentlyContinue)) { throw 'already running' }
 
 Get-ChildItem Env:VICTORY_* | ForEach-Object { Remove-Item "Env:$($_.Name)" }
@@ -108,7 +109,7 @@ $env:VICTORY_PATCH = $patch -join ','
 $state = Join-Path $env:LOCALAPPDATA 'victory-rx580'
 New-Item -ItemType Directory -Force $state | Out-Null
 $skipFile = Join-Path $state 'skip.txt'
-if (-not (Test-Path (Join-Path $state 'modmenu.json'))) {
+if (-not (Test-Path -LiteralPath (Join-Path $state 'modmenu.json'))) {
     $first = foreach ($k in 'bvhskin', 'sptrace', 'sprays', 'spfilter', 'spinject', 'killfx') { '%0'; Get-Content (Join-Path $PSScriptRoot "skip\skip_$k.txt") }
     Set-Content $skipFile $first
 }
@@ -116,7 +117,7 @@ $env:VICTORY_SKIP_FILE = $skipFile
 
 if (-not $DryRun -and -not $NoMenu) {
     $menu = Join-Path $PSScriptRoot 'modmenu\bin\Release\net8.0-windows\modmenu.exe'
-    if (Test-Path $menu) { Start-Process $menu } else { "no mod menu: dotnet build rx580\modmenu -c Release (.NET 8 SDK)" }
+    if (Test-Path -LiteralPath $menu) { Start-Process $menu } else { "no mod menu: dotnet build rx580\modmenu -c Release (.NET 8 SDK)" }
 }
 if (-not $DryRun) {
     # memory watchdog: a run can take 20 GB and more
