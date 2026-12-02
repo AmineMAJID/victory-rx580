@@ -109,7 +109,7 @@ Une première version expérimentale est disponible : [guide et limites](rx580/B
 
 ### PERF-02 · Copies mémoire et verrous
 
-Première optimisation : parcours des masques de mots modifiés par blocs de bits, sans changer les plages produites (`masked.rs`). Tests de référence et microbenchmarks locaux effectués ; gain en jeu et stabilité sur RX 580 restent à mesurer.
+Optimisations ciblées : parcours des masques de mots modifiés par blocs de bits (`masked.rs`) et tri partagé des exclusions entre morceaux lors du retour mémoire GPU (`ranges.rs`, `shadow.rs`). Les plages produites sont vérifiées par tests de référence ; des essais synthétiques locaux ne remplacent pas une validation en jeu. Gain et stabilité sur Windows/RX 580 restent à mesurer.
 
 - [ ] Profiler la contention dans `watch`, les snapshots et comparaisons de `shadow` et les écritures dans la mémoire du titre.
 - [ ] Réduire les plages copiées et regrouper/réutiliser les buffers d'upload lorsque les durées de vie et les alias le permettent.
