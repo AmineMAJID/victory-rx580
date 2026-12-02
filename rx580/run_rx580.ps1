@@ -18,8 +18,23 @@ param(
     [switch]$NoMenu,         # do not start the mod menu (Numpad 0 shows and hides it)
     [double]$MaxGB = 27,     # the game is closed above this much private memory
     [double]$MinFreeGB = 1.5,
-    [switch]$DryRun
+    [switch]$DryRun,
+    [string]$BenchmarkDir = '', # existing new directory outside the source tree
+    [string]$BenchmarkRoute = "$PSScriptRoot\benchmark-route.txt"
 )
+if ($BenchmarkDir) {
+    if ($DryRun -or $Fg -ge 2) { throw 'Benchmark cannot be used with -DryRun or frame generation.' }
+    if (-not $PSBoundParameters.ContainsKey('Exe')) { $Exe = "$PSScriptRoot\..\target\diag\victory.exe" }
+    if (-not (Test-Path -LiteralPath $BenchmarkDir -PathType Container)) { throw 'Create a new benchmark directory outside the repository first.' }
+    if (-not (Test-Path -LiteralPath $BenchmarkRoute -PathType Leaf)) { throw 'Benchmark route file not found.' }
+    $BenchmarkDir = (Resolve-Path -LiteralPath $BenchmarkDir).Path
+    $BenchmarkRoute = (Resolve-Path -LiteralPath $BenchmarkRoute).Path
+    if (Get-ChildItem -Force -LiteralPath $BenchmarkDir | Select-Object -First 1) { throw 'Benchmark directory must be empty; choose a new directory for each run.' }
+    if (-not (Test-Path -LiteralPath $Exe -PathType Leaf)) { throw 'Build the diagnostics executable first: cargo build --profile diag -p victory --features diagnostics' }
+    & $Exe replay --help 2>$null | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'Benchmark requires a diagnostics build (victory replay is unavailable).' }
+    $NoMenu = $true
+}
 $game = Join-Path $GameDir 'game_scarlett_master.exe'
 if (-not (Test-Path $game)) { throw "no game_scarlett_master.exe in $GameDir" }
 if (-not (Test-Path $Exe)) { throw "no $Exe, build it first: cargo build --release" }
@@ -44,6 +59,20 @@ foreach ($k in $settings.Keys) { Set-Item "Env:VICTORY_$k" $settings[$k] }
 if (-not $Sound) { $env:VICTORY_AUDIO = 'off' }
 if ($Fg -ge 2) { $env:VICTORY_IGPU_FG = "$Fg" }
 if ($FidelityFxDir) { $env:VICTORY_FIDELITYFX_DIR = $FidelityFxDir }
+if ($BenchmarkDir) {
+    # Benchmark starts only after a successful present sees the trigger file.
+    # Do not inject physical pad/mouse input during the measured route.
+    $env:VICTORY_BENCH_DIR = $BenchmarkDir
+    $env:VICTORY_BENCH_ROUTE = $BenchmarkRoute
+    # Hashes make a changed executable visible in settings.txt without copying it.
+    $env:VICTORY_BENCH_BUILD_SHA256 = (Get-FileHash -LiteralPath $Exe -Algorithm SHA256 -ErrorAction Stop).Hash
+    $env:VICTORY_BENCH_TITLE_SHA256 = (Get-FileHash -LiteralPath $game -Algorithm SHA256 -ErrorAction Stop).Hash
+    $env:VICTORY_CONTROLS = 'keyboard'
+    $env:VICTORY_NATIVE_MOUSE = '0'
+    Write-Host "Benchmark: prepare your save and scene, then create this file from another PowerShell window:"
+    Write-Host ("New-Item -ItemType File -Path '{0}'" -f (Join-Path $BenchmarkDir 'go').Replace("'", "''"))
+    Write-Host 'Wait for the benchmark-ready log before creating it. Do not use the keyboard or mouse during the route.'
+}
 
 # In-memory byte patches (address=new:expected); the file on disk is not touched, and a patch is
 # only applied where the expected bytes are found.

@@ -1571,6 +1571,10 @@ mod host {
 
     impl Source for Host {
         fn pad(&mut self, slot: usize) -> Option<PadState> {
+            #[cfg(feature = "diagnostics")]
+            if victory_gpu::benchmark::keys().is_some() {
+                return None;
+            }
             // In `VICTORY_CONTROLS=keyboard` mode, ignore XInput pads.
             // In `auto` and `pad` modes, XInput always stays active alongside MnK (`d346bcdf`).
             if super::controls() == super::Controls::Keyboard {
@@ -1606,10 +1610,16 @@ mod host {
                 return Vec::new();
             }
             #[cfg(feature = "diagnostics")]
-            let mut down = scripted();
+            let benchmark = victory_gpu::benchmark::keys();
+            #[cfg(feature = "diagnostics")]
+            let mut down = benchmark.clone().unwrap_or_else(scripted);
             #[cfg(not(feature = "diagnostics"))]
             let mut down = Vec::new();
-            if focused() {
+            #[cfg(feature = "diagnostics")]
+            let physical_keys = benchmark.is_none();
+            #[cfg(not(feature = "diagnostics"))]
+            let physical_keys = true;
+            if physical_keys && focused() {
                 // Left/right modifier keys only, as devices report them; no
                 // mouse buttons (below 0x08).
                 let held: Vec<u8> = (0x08..=0xFE_u8)
@@ -1632,6 +1642,10 @@ mod host {
         }
 
         fn mnk_pad(&mut self) -> Option<PadState> {
+            #[cfg(feature = "diagnostics")]
+            if victory_gpu::benchmark::keys().is_some() {
+                return None;
+            }
             // In native mouse mode, raw-input aiming owns the cursor and `fallback_for_seat`
             // + `overlay` drive buttons/triggers; `mnk::sample` is only used when
             // `VICTORY_NATIVE_MOUSE=0`.
@@ -1642,6 +1656,10 @@ mod host {
         }
 
         fn overlay(&mut self, pads: &[Option<PadState>; PADS], keys: &[KeyState]) -> PadOverlay {
+            #[cfg(feature = "diagnostics")]
+            if victory_gpu::benchmark::keys().is_some() {
+                return PadOverlay::default();
+            }
             if super::pads_only() {
                 return PadOverlay::default();
             }

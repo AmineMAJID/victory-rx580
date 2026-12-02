@@ -7,6 +7,8 @@ It is built on **Simo's ([@Nharzallah](https://x.com/Nharzallah)) fork of [VIcto
 > [!WARNING]
 > **Experimental.** Expect low fps (about 10-18), slow first minutes, missing textures and possible GPU freezes. **Save your work before you play.**
 
+Development priorities: [TODO.md](TODO.md). Experimental in-game benchmark guide: [rx580/BENCHMARK.md](rx580/BENCHMARK.md).
+
 > [!IMPORTANT]
 > **No game files are included and none ever will be.** You need your own legally owned copy of the game files.
 

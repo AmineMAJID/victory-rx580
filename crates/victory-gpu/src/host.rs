@@ -12059,6 +12059,8 @@ impl Host {
             showing.end();
             if !presented { return None; }
             #[cfg(feature = "diagnostics")]
+            crate::benchmark::presented(|| self.video_memory().map(|v| v[1]));
+            #[cfg(feature = "diagnostics")]
             return Some(probe.is_some_and(|b| crate::capture::black(&b)));
             #[cfg(not(feature = "diagnostics"))]
             Some(false)

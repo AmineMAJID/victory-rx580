@@ -106,6 +106,8 @@ pub mod signature;
 mod switch;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod ab;
+#[cfg(feature = "diagnostics")]
+pub mod benchmark;
 #[cfg(windows)]
 mod tdr;
 #[cfg(windows)]

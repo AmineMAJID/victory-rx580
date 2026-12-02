@@ -1,0 +1,8 @@
+# Victory RX 580 benchmark route. Times are seconds AFTER warmup.
+# Prepare a safe, open area first. Adjust this example to your scene and keep
+# exactly the same file for each comparison. Inputs use virtual keys.
+warmup=5
+duration=30
+# Walk forward briefly, then turn the camera. Delete these lines for a static test.
+0,2,W
+4,5,L
