@@ -472,13 +472,19 @@ fn refused_compute(shaders: &[Arc<Shader>], error: &str) {
     }
 }
 
-/// With `VICTORY_PIPELINE_DUMP=1`, writes the containers of a pipeline the
-/// host refused to `refused` in the cache folder, with a line each saying
-/// why: a title's shaders are not in the log, and the bytes are what a fix
-/// is written against.
+/// Writes the containers of a pipeline the host refused to `refused` in the
+/// cache folder, with a line each saying why: a title's shaders are not in
+/// the log, and the bytes are what a fix is written against.
+///
+/// On unless `VICTORY_PIPELINE_DUMP=0`. It cannot be a switch that has to be
+/// set before the run: the launchers clear the inherited `VICTORY_*` variables
+/// before starting this executable (Old Wolf keeps only the four path ones), so
+/// a variable set in the window that starts them never arrives, and a refusal
+/// is the one thing a session has no other way of showing. Nothing is written
+/// unless the host refuses a pipeline, once per shader.
 fn dump_refused(shaders: &[Arc<Shader>], why: &str) {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if !*ON.get_or_init(|| std::env::var_os("VICTORY_PIPELINE_DUMP").is_some_and(|v| v != "0")) {
+    if !*ON.get_or_init(|| std::env::var_os("VICTORY_PIPELINE_DUMP").is_none_or(|v| v != "0")) {
         return;
     }
     let Some(folder) = super::library::folder().map(|d| d.join("refused")) else {
