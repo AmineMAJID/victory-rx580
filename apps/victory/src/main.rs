@@ -180,8 +180,28 @@ enum Console {
     SeriesS,
 }
 
+/// Logs which executable is running, before anything else.
+///
+/// The launchers start a copy of this file from a folder of their own (Old
+/// Wolf's `bin\SimLauncherCore.exe`), so a report can be read against an older
+/// build without anything saying so: a session was, and the two faults it was
+/// read for (dropped passes that name nothing, refusals that say nothing about
+/// what the shader asked for) were already fixed in the tree. The version, the
+/// path and the message below tell the builds apart.
+fn ident() {
+    let path = std::env::current_exe().unwrap_or_default();
+    let meta = std::fs::metadata(&path).ok();
+    tracing::info!(
+        version = env!("CARGO_PKG_VERSION"),
+        exe = %path.display(),
+        bytes = meta.as_ref().map_or(0, std::fs::Metadata::len),
+        "this build of victory: a dropped pass says why, and a refused pipeline's shaders are written out"
+    );
+}
+
 fn main() -> Result<()> {
     victory_core::logging::init("info");
+    ident();
     // The audio recorder `run` starts for `VICTORY_AUDIO_CAPTURE`.
     #[cfg(all(windows, feature = "diagnostics"))]
     if victory_hle::modules::audio::capture::child() {
