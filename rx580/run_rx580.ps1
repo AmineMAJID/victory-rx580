@@ -26,6 +26,15 @@ $game = Join-Path $GameDir 'game_scarlett_master.exe'
 # -LiteralPath: a folder such as "[GTA6] ..." is otherwise read as a wildcard.
 if (-not (Test-Path -LiteralPath $game)) { throw "no game_scarlett_master.exe in $GameDir" }
 if (-not (Test-Path -LiteralPath $Exe)) { throw "no $Exe, build it first: cargo build --release" }
+# The exe exports D3D12SDKVersion 620 and D3D12SDKPath .\D3D12\ (apps/victory/src/agility.rs),
+# so D3D12 loads its runtime from a D3D12 folder *beside the exe that runs*. Without it the
+# device is refused with 0x887E0003 ("the D3D12 SDK version configuration of the host
+# executable is not valid") and the title dies on its first root signature.
+$core = Join-Path (Split-Path -Parent $Exe) 'D3D12\D3D12Core.dll'
+if (-not (Test-Path -LiteralPath $core)) {
+    throw ("no $core (Agility SDK 1.620.2, which this exe asks for). Copy the D3D12 folder " +
+        "beside $Exe, or pass -Exe with a path that has D3D12\D3D12Core.dll next to it.")
+}
 if (-not $DryRun -and (Get-Process victory -ErrorAction SilentlyContinue)) { throw 'already running' }
 
 Get-ChildItem Env:VICTORY_* | ForEach-Object { Remove-Item "Env:$($_.Name)" }
