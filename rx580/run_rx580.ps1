@@ -4,6 +4,7 @@
 #   .\rx580\run_rx580.ps1 -GameDir D:\path\to\game
 #   .\rx580\run_rx580.ps1 -GameDir D:\path\to\game -Output 1280x720
 #   .\rx580\run_rx580.ps1 -GameDir D:\path\to\game -DryRun     (checks the patches, does not start the game)
+#   .\rx580\run_rx580.ps1 -GameDir D:\path\to\game -PipelineDump  (writes the shaders of pipelines the driver refused)
 #
 # D3D12Core.dll (Agility SDK) has to be in a D3D12 folder next to victory.exe.
 param(
@@ -18,7 +19,8 @@ param(
     [switch]$NoMenu,         # do not start the mod menu (Numpad 0 shows and hides it)
     [double]$MaxGB = 27,     # the game is closed above this much private memory
     [double]$MinFreeGB = 1.5,
-    [switch]$DryRun
+    [switch]$DryRun,
+    [switch]$PipelineDump    # write a refused pipeline's shaders to the cache folder, for a fix (NVIDIA refusals)
 )
 $game = Join-Path $GameDir 'game_scarlett_master.exe'
 if (-not (Test-Path $game)) { throw "no game_scarlett_master.exe in $GameDir" }
@@ -44,6 +46,9 @@ foreach ($k in $settings.Keys) { Set-Item "Env:VICTORY_$k" $settings[$k] }
 if (-not $Sound) { $env:VICTORY_AUDIO = 'off' }
 if ($Fg -ge 2) { $env:VICTORY_IGPU_FG = "$Fg" }
 if ($FidelityFxDir) { $env:VICTORY_FIDELITYFX_DIR = $FidelityFxDir }
+# The driver's refusals are logged with what the shader asked for; these are the
+# bytes a fix is written against. Nothing is written without the switch.
+if ($PipelineDump) { $env:VICTORY_PIPELINE_DUMP = '1' }
 
 # In-memory byte patches (address=new:expected); the file on disk is not touched, and a patch is
 # only applied where the expected bytes are found.

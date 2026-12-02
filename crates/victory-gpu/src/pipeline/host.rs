@@ -428,6 +428,78 @@ fn refuse(reason: &'static str, shaders: &[Arc<Shader>]) -> Option<HostPipeline>
     None
 }
 
+/// What a refused compute pipeline asked of the card, when the refusal is a
+/// limit of the host's rather than a fault of the translation.
+///
+/// D3D12 answers `E_INVALIDARG` for a compute pipeline whose group is over
+/// 1,024 threads, whose `groupshared` data does not fit what the card gives a
+/// group, or whose code the card's shader model cannot take. The console
+/// gives a group 64 KiB; an AMD card gives 64 KiB too, while a Pascal one
+/// (the Quadro P2000 of the NVIDIA reports) gives 48 KiB. So a pass that was
+/// made on the AMD card is refused here, and every dispatch of it is dropped
+/// from then on (`super::DROPS` names them in the frame report): skinning and
+/// morph dispatches dropped that way leave limbs, faces and mouths as the
+/// last frame that got through left them.
+fn refused_compute(shaders: &[Arc<Shader>], error: &str) {
+    use victory_shader::native::StageIo;
+    for shader in shaders {
+        let Some(programs) = shader.programs() else { continue };
+        for program in &programs {
+            let StageIo::Cs(cs) = &program.io else { continue };
+            let [x, y, z] = cs.threads;
+            let group = x.saturating_mul(y).saturating_mul(z);
+            let shared = cs.lds_bytes();
+            tracing::warn!(
+                shader = %shader.hash,
+                threads = format_args!("{x}x{y}x{z}"),
+                group,
+                shared_memory_bytes = shared,
+                "compute pipeline refused: {error}"
+            );
+            if group > 1024 {
+                tracing::warn!(
+                    group,
+                    "its group is over the 1,024 threads D3D12 allows a group"
+                );
+            }
+            if shared > 48 * 1024 {
+                tracing::warn!(
+                    shared_memory_bytes = shared,
+                    "its group asks for more shared memory than a NVIDIA card gives (48 KiB; an AMD card gives 64 KiB, the console's own)"
+                );
+            }
+        }
+    }
+}
+
+/// With `VICTORY_PIPELINE_DUMP=1`, writes the containers of a pipeline the
+/// host refused to `refused` in the cache folder, with a line each saying
+/// why: a title's shaders are not in the log, and the bytes are what a fix
+/// is written against.
+fn dump_refused(shaders: &[Arc<Shader>], why: &str) {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !*ON.get_or_init(|| std::env::var_os("VICTORY_PIPELINE_DUMP").is_some_and(|v| v != "0")) {
+        return;
+    }
+    let Some(folder) = super::library::folder().map(|d| d.join("refused")) else {
+        return;
+    };
+    if std::fs::create_dir_all(&folder).is_err() {
+        return;
+    }
+    for shader in shaders {
+        let name = format!("{}-{}", shader.stage, shader.hash);
+        let path = folder.join(format!("{name}.container"));
+        if path.exists() {
+            continue;
+        }
+        if std::fs::write(&path, shader.container()).is_ok() {
+            let _ = std::fs::write(folder.join(format!("{name}.why.txt")), why);
+            tracing::info!(path = %path.display(), "a refused pipeline's shader written out");
+        }
+    }
+}
+
 /// Clears rasterizer modes the host GPU or render-target configuration forbids.
 fn sanitize_rasterizer_for(
     mut r: D3D12_RASTERIZER_DESC,
@@ -1044,6 +1116,8 @@ impl HostPipeline {
                 Ok(pso) => pso,
                 Err(e) => {
                     tracing::warn!(error = %e, ?shaders, "host pipeline refused");
+                    refused_compute(shaders, &e.to_string());
+                    dump_refused(shaders, &e.to_string());
                     host.log_messages();
                     return None;
                 }
@@ -1209,6 +1283,7 @@ impl HostPipeline {
             Ok(pso) => pso,
             Err(e) => {
                 tracing::warn!(error = %e, ?shaders, state = %g.describe(), "host pipeline refused");
+                dump_refused(shaders, &e.to_string());
                 host.log_messages();
                 return None;
             }

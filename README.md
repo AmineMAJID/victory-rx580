@@ -114,6 +114,7 @@ Do not see it? Click once into the game window and make sure no other mod menu i
 | Game closes by itself after a while | Old Wolf's memory guard closed it to stop Windows from freezing (above 27 GB used or under 1.5 GB free RAM). Close the browser and other big programs. If you have lots of RAM you can turn the watchdog off in the Advanced view, at your own risk. |
 | Black screen / picture freezes / screen flickers and the game dies | GPU hang (the driver resets). Restart the game. If it happens again and again, reboot the PC. |
 | Freezes in the prison scene of **New Game** | Known problem on RX 580. Save often; loading an existing save skips that scene. |
+| Invisible NPC faces, arms covered in coloured noise, mouths that do not move | Seen on a NVIDIA card (Quadro P2000) and being worked on, see [`rx580/NVIDIA-2026-12-02.md`](rx580/NVIDIA-2026-12-02.md). The title's skinning and morphing passes are compute pipelines the driver refuses (`host pipeline refused error=... 0x80070057`); the log now says what each one asks for, and `VICTORY_PIPELINE_DUMP=1` writes the refused shaders to the cache folder for a fix. |
 | Crash while loading with FSR | Switch the upscaler back to **Title 2/3 (Default)** |
 | Mod menu does not appear | Num Lock on, click into the game window, close any other mod menu |
 

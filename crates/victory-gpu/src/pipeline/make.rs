@@ -320,9 +320,13 @@ fn lost(slot: usize) {
     }
 }
 
-/// Why a pipeline has no host pipeline (diagnostics): its shaders that do
-/// not translate, else "refused" or "being made"; `None` if it has one.
-#[cfg(feature = "diagnostics")]
+/// Why a pipeline has no host pipeline: its shaders that do not translate,
+/// else "refused" (the driver would not make it) or "being made"; `None` if
+/// it has one.
+///
+/// Kept in every build: the reason is what names the pass that is missing
+/// from the picture (see `super::DROPS`).
+#[cfg(windows)]
 pub(crate) fn missing(p: &Pending) -> Option<String> {
     match p.made.get() {
         Some(Some(_)) => None,

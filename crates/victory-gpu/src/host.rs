@@ -11459,12 +11459,17 @@ impl Meter {
             let card = crate::shadow::card_stats();
             #[cfg(feature = "diagnostics")]
             let slow = crate::watch::slow_asks();
-            // Over the same frames as the counts above.
-            #[cfg(feature = "diagnostics")]
-            let drops = crate::pipeline::take_drops();
             if !five {
                 return;
             }
+            // Over the same frames as the counts above. Every build says what
+            // the drops were for: the reasons name the shaders, and a pass
+            // dropped for want of a host pipeline leaves no other trace (a
+            // session of GTA VI on a NVIDIA card lost 234 draws and dispatches
+            // a frame to three compute pipelines the driver refused, and the
+            // frame line said only how many). Taken here, after the early
+            // return, so the counts are the ones the frame line divides.
+            let drops = crate::pipeline::take_drops();
                 tracing::info!(
                     "placed texture views: {} writes of another view of the texture a slot showed (it kept the old view until the new was made)",
                     crate::descriptor::host::KEPT_VIEWS.load(Ordering::Relaxed)
@@ -11590,6 +11595,23 @@ impl Meter {
                     placed = crate::descriptor::host::PLACED_TEXTURE_SLOTS.load(Ordering::Relaxed),
                     objects = crate::descriptor::host::OBJECT_TEXTURE_SLOTS.load(Ordering::Relaxed)
                 );
+                // Why draws and dispatches were dropped, most first. The
+                // reasons are one per pipeline, so this is a handful of lines
+                // even when thousands of draws go.
+                for (why, n) in drops.iter().take(8) {
+                    tracing::info!(
+                        "dropped {:.1}/frame without a host pipeline: {why} (VICTORY_SKIP_FILE leaves a shader out on purpose; a refused one is what the driver would not make)",
+                        *n as f64 / frames
+                    );
+                }
+                if drops.len() > 8 {
+                    let rest: u64 = drops.iter().skip(8).map(|(_, n)| *n).sum();
+                    tracing::info!(
+                        "dropped {:.1}/frame more, for {} other reasons",
+                        rest as f64 / frames,
+                        drops.len() - 8
+                    );
+                }
                 #[cfg(feature = "diagnostics")]
                 {
                     let put = [0, 1, 2, 3].map(|i| crate::shadow::PUT[i].swap(0, Ordering::Relaxed) as f64 / frames);
@@ -11602,12 +11624,6 @@ impl Meter {
                     );
                     traffic::line(copy_stats_frames);
                     crate::copystat::log(copy_stats_frames);
-                    for (why, n) in drops.iter().take(40) {
-                        tracing::info!(
-                            "dropped {:.1}/frame without a host pipeline: {why}",
-                            *n as f64 / frames
-                        );
-                    }
                 }
         });
         let base_title = std::env::var("VICTORY_WINDOW_TITLE")

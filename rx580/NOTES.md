@@ -25,6 +25,27 @@ Fixed here by settings, no code change (2026-11-29):
 
 Medians at 3,800 to 4,400 draws, one RX 580, one session each, scenes not identical, some sessions were being recorded: take the numbers as rough. The cause is the constant fills done on the card (`VICTORY_CARD_STEPS`): about 3,300 of them a frame, with `VICTORY_FILL_TITLE=1` only 0 to 220 are left. "Clean so far" is one session of 9 minutes.
 
+## 2 December 2026: NVIDIA cards (Quadro P2000)
+
+A session on a NVIDIA Quadro P2000 (Pascal, 4 GB) turned up an invisible face on
+NPCs, multicoloured noise on an agent's forearms, and mouths that do not move
+when an NPC talks. All three come from the same thing: 234 draws and dispatches
+a frame were dropped for want of a host pipeline, and the reason was kept out of
+release builds. Three compute pipelines are refused by the driver with
+`E_INVALIDARG` (`shaders=[compute 02384a60fda6f2d0]`, `369cbe906ea72764`,
+`2da4beb386509b77`); the passes they carry (skinning, morphing) leave the buffers
+they should fill as the last frame that got through left them.
+
+| Change | Where |
+|---|---|
+| Dropped draws/dispatches say why in every build (8 reasons in the frame report, 512 kept at most) | `pipeline.rs`, `pipeline/make.rs`, `draw.rs`, `host.rs` |
+| A refused compute pipeline logs its group size and the shared memory it asks for, and says so when it past the 48 KiB a NVIDIA card gives (AMD and the console give 64 KiB) | `pipeline/host.rs` |
+| `VICTORY_PIPELINE_DUMP=1` writes a refused pipeline's shaders to `<cache>/pipeline/refused/`, with a `.why.txt` each | `pipeline/host.rs` |
+| Indirect lists are no longer cut at 65,535 groups on non-AMD cards: D3D12 does not look at an indirect dispatch's counts, and the cut lost the lowest tiles of the picture | `indirect.rs` |
+
+Analysis, the numbers from the log, and what is left to do:
+[`NVIDIA-2026-12-02.md`](NVIDIA-2026-12-02.md).
+
 ## What changed on 29 November 2026
 
 | Problem | Change | Measured (one RX 580) |

@@ -71,6 +71,17 @@ pub(crate) struct Shader {
     translated: OnceLock<Option<Translated>>,
 }
 
+impl Shader {
+    /// The container the title passed, as it passed it. What a dump of a
+    /// pipeline the host refused needs (`host::dump_refused`): a title's
+    /// shaders are not in the log, and the bytes are what a fix is written
+    /// against.
+    #[cfg(windows)]
+    pub(crate) fn container(&self) -> &[u8] {
+        &self.container
+    }
+}
+
 impl std::fmt::Debug for Shader {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{} {}", self.stage, self.hash)
@@ -477,10 +488,22 @@ pub(crate) fn making() -> u64 {
     make::waiting()
 }
 
-/// Draws and dispatches dropped since the last [`take_drops`], by reason
-/// (diagnostics).
-#[cfg(all(windows, feature = "diagnostics"))]
+/// Draws and dispatches dropped since the last [`take_drops`], by reason.
+///
+/// This is kept in every build, not only in the diagnostics one: when a
+/// title's pass is dropped for want of a host pipeline the picture is
+/// missing something with no other trace of it, and the reason names the
+/// shaders that could not be made (a session of GTA VI on a NVIDIA card
+/// dropped 234 draws and dispatches a frame that way, and the log said only
+/// that many).
+#[cfg(windows)]
 static DROPS: Mutex<Option<HashMap<String, u64>>> = Mutex::new(None);
+
+/// How many different reasons are kept: one per pipeline, so a title that
+/// drops for a reason of its own for every draw cannot grow the map without
+/// bound. Past it the drops are counted as "other reasons".
+#[cfg(windows)]
+const DROP_REASONS: usize = 512;
 
 /// The 16-digit shader hashes in `value` (the lines that begin with `#`
 /// left out), separated by anything else, and one frame in how many each
@@ -596,8 +619,8 @@ pub(crate) fn is_skipped(this: This) -> bool {
 }
 
 /// Counts a draw or dispatch of `this` intentionally skipped or dropped
-/// for want of a host pipeline (diagnostics).
-#[cfg(all(windows, feature = "diagnostics"))]
+/// for want of a host pipeline.
+#[cfg(windows)]
 pub(crate) fn note_drop(this: This) {
     let why = if this.is_null() {
         Some("no pipeline set".to_owned())
@@ -612,20 +635,26 @@ pub(crate) fn note_drop(this: This) {
     }
 }
 
-/// Counts a draw or dispatch dropped for `why` (diagnostics).
-#[cfg(all(windows, feature = "diagnostics"))]
+/// Counts a draw or dispatch dropped for `why`.
+#[cfg(windows)]
 pub(crate) fn note_why(why: String) {
+    #[cfg(feature = "diagnostics")]
     crate::capture::op(0, || format!("DROPPED {why}"));
     let mut drops = DROPS.lock().unwrap_or_else(|e| e.into_inner());
-    *drops.get_or_insert_with(HashMap::new).entry(why).or_default() += 1;
+    let drops = drops.get_or_insert_with(HashMap::new);
+    if drops.len() >= DROP_REASONS && !drops.contains_key(&why) {
+        *drops.entry("other reasons".to_owned()).or_default() += 1;
+        return;
+    }
+    *drops.entry(why).or_default() += 1;
 }
 
-/// The drops counted since the last call, most first (diagnostics).
-#[cfg(all(windows, feature = "diagnostics"))]
+/// The drops counted since the last call, most first.
+#[cfg(windows)]
 pub(crate) fn take_drops() -> Vec<(String, u64)> {
     let drops = DROPS.lock().unwrap_or_else(|e| e.into_inner()).take();
     let mut drops: Vec<(String, u64)> = drops.into_iter().flatten().collect();
-    // Frame reports only show the first 40 reasons. Keep ties ordered so
+    // Frame reports only show the first few reasons. Keep ties ordered so
     // a HashMap iteration order change cannot change which reasons appear.
     drops.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     drops
@@ -997,5 +1026,29 @@ mod tests {
                 (1, 28)
             );
         }
+    }
+}
+
+/// The reason tally the frame report reads: kept in every build, capped so
+/// that a title which drops for a reason of its own on every draw cannot grow
+/// it without bound.
+#[cfg(all(test, windows))]
+mod drop_reason_tests {
+    /// Reasons past the cap are counted together, under a name of their own.
+    #[test]
+    fn reasons_are_capped_and_the_rest_counted_together() {
+        use super::{DROP_REASONS, note_why, take_drops};
+        let _ = take_drops();
+        for i in 0..DROP_REASONS + 10 {
+            note_why(format!("a reason of its own {i}"));
+        }
+        let drops = take_drops();
+        assert_eq!(drops.len(), DROP_REASONS + 1, "{drops:?}");
+        let other = drops.iter().find(|(why, _)| why.as_str() == "other reasons");
+        assert_eq!(other.map(|(_, n)| *n), Some(10));
+        // A reason already counted keeps its own line.
+        let _ = take_drops();
+        note_why("a reason of its own 0".to_owned());
+        assert_eq!(take_drops().len(), 1);
     }
 }
