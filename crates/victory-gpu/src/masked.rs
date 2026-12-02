@@ -106,17 +106,35 @@ impl Masked {
         if self.at >= to || end <= from {
             return;
         }
+        // Only inspect mask words that can intersect the requested byte range.
+        // Whole 4-byte words are returned, even for unaligned range edges.
+        let first = from.saturating_sub(self.at) / 4;
+        let last = to.saturating_sub(self.at).div_ceil(4).min(self.words as usize);
+        if first >= last {
+            return;
+        }
         let mut run: Option<(usize, usize)> = None;
-        for i in 0..self.words as usize {
-            let a = self.at + 4 * i;
-            if self.mask[i / 32] >> (i % 32) & 1 != 0 && a + 4 > from && a < to {
+        for group in first / 32..=(last - 1) / 32 {
+            let lo = if group == first / 32 { first % 32 } else { 0 };
+            let hi = (last - group * 32).min(32);
+            // Shifting a u32 by 32 is invalid, so handle the full mask apart.
+            let upper = if hi == 32 { u32::MAX } else { (1u32 << hi) - 1 };
+            let mut bits = self.mask[group] & (u32::MAX << lo) & upper;
+            while bits != 0 {
+                let bit = bits.trailing_zeros();
+                let count = (bits >> bit).trailing_ones();
+                let a = self.at + 4 * (group * 32 + bit as usize);
+                let b = a + 4 * count as usize;
                 match &mut run {
-                    Some(r) if r.1 == a => r.1 = a + 4,
+                    Some(r) if r.1 == a => r.1 = b,
                     _ => {
                         out.extend(run.take());
-                        run = Some((a, a + 4));
+                        run = Some((a, b));
                     }
                 }
+                // A run may fill all 32 bits; avoid shifting by 32.
+                let in_run = if count == 32 { u32::MAX } else { ((1u32 << count) - 1) << bit };
+                bits &= !in_run;
             }
         }
         out.extend(run);
@@ -235,6 +253,71 @@ mod tests {
         out.clear();
         page.runs_in(0x2000, 0x3000, &mut out);
         assert!(out.is_empty());
+    }
+
+    /// The sparse walk must agree exactly with the old word-by-word walk,
+    /// including unaligned range edges, partial masks, and existing output.
+    #[test]
+    fn sparse_runs_match_the_word_by_word_walk() {
+        fn reference(page: &Masked, from: usize, to: usize, out: &mut Vec<(usize, usize)>) {
+            let end = page.at + 4 * page.words as usize;
+            if page.at >= to || end <= from {
+                return;
+            }
+            let mut run: Option<(usize, usize)> = None;
+            for i in 0..page.words as usize {
+                let a = page.at + 4 * i;
+                if page.mask[i / 32] >> (i % 32) & 1 != 0 && a + 4 > from && a < to {
+                    match &mut run {
+                        Some(r) if r.1 == a => r.1 = a + 4,
+                        _ => {
+                            out.extend(run.take());
+                            run = Some((a, a + 4));
+                        }
+                    }
+                }
+            }
+            out.extend(run);
+        }
+        let mut seed = 42u64;
+        let mut random = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for case in 0..10_000 {
+            let words = [0, 1, 31, 32, 33, 127, 1023, 1024][case % 8];
+            let mut mask = [0u32; WORDS / 32];
+            let density = random() % 4;
+            for bits in &mut mask {
+                *bits = match density {
+                    0 => 0,
+                    1 => u32::MAX,
+                    2 => random() as u32,
+                    _ => 1 << (random() % 32),
+                };
+            }
+            let page = Masked { at: 101, words, mask };
+            let from = (random() % 4400) as usize;
+            let to = (random() % 4400) as usize;
+            let mut expected = vec![(1, 2)];
+            let mut actual = expected.clone();
+            reference(&page, from, to, &mut expected);
+            page.runs_in(from, to, &mut actual);
+            assert_eq!(actual, expected, "case {case}: words={words}, from={from}, to={to}");
+        }
+        // Check every pair of unaligned boundaries around the 31/32 bit edge.
+        let page = Masked { at: 101, words: 64, mask: [u32::MAX; WORDS / 32] };
+        for from in 220..238 {
+            for to in 220..238 {
+                let mut expected = Vec::new();
+                let mut actual = Vec::new();
+                reference(&page, from, to, &mut expected);
+                page.runs_in(from, to, &mut actual);
+                assert_eq!(actual, expected, "from={from}, to={to}");
+            }
+        }
     }
 
     /// What a landing skips: masks not taken, and masks taken by sends after

@@ -51,6 +51,19 @@ The skip groups (`rx580/skip`) hold shader hashes only. Where they came from: th
 
 That is the configuration behind the last row above (5 to 9 fps at 1080p output, 2/3 render scale). It turns sun shadows, sound decoding and many quality settings off; see the switches at the top of the file. The quality patches follow ToLIManl/VIctory-Hydra's engine.rs.
 
+## Logs for performance tests
+
+`victory` writes its normal diagnostic log to standard error; `run_rx580.ps1` does not create a log file by default. To capture both PowerShell output and the game's log outside the repository (Windows PowerShell, from the repository root):
+
+```powershell
+$logDir = Join-Path $env:LOCALAPPDATA 'victory-rx580\logs'
+New-Item -ItemType Directory -Force -Path $logDir | Out-Null
+$log = Join-Path $logDir 'optimisation-01.log'
+.\rx580\run_rx580.ps1 -GameDir 'F:\GTA6 Port\GTA6' -Output 1280x720 -Exe '.\target\diag\victory.exe' *> $log
+```
+
+Replace the game path as needed. This command overwrites the named log; choose a different name for each test. It requires a diagnostic build (`cargo build --profile diag -p victory --features diagnostics`) and `D3D12\D3D12Core.dll` next to that executable. The output is redirected to the file, not the console. In a second PowerShell window, use `Get-Content "$env:LOCALAPPDATA\victory-rx580\logs\optimisation-01.log" -Wait` to follow it, or open it after the game ends. Redirecting and watching logs can affect performance: use the same capture setup in both comparison runs. Logs can contain paths and game-derived data; keep them outside the repository and review before sharing.
+
 ## What is on top of Simo's source
 
 | Change | Switch |
