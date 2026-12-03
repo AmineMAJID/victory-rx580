@@ -18,6 +18,7 @@ param(
     [switch]$NoMenu,         # do not start the mod menu (Numpad 0 shows and hides it)
     [double]$MaxGB = 27,     # the game is closed above this much private memory
     [double]$MinFreeGB = 1.5,
+    [switch]$NoWatchdog,    # disable the memory watchdog (risk of system-wide memory exhaustion)
     [switch]$DryRun,
     [string]$BenchmarkDir = '', # existing new directory outside the source tree
     [string]$BenchmarkRoute = "$PSScriptRoot\benchmark-route.txt"
@@ -142,7 +143,7 @@ if (-not $DryRun -and -not $NoMenu) {
     $menu = Join-Path $PSScriptRoot 'modmenu\bin\Release\net8.0-windows\modmenu.exe'
     if (Test-Path $menu) { Start-Process $menu } else { "no mod menu: dotnet build rx580\modmenu -c Release (.NET 8 SDK)" }
 }
-if (-not $DryRun) {
+if (-not $DryRun -and -not $NoWatchdog) {
     # memory watchdog: a run can take 20 GB and more
     $watch = Start-Job -ArgumentList $MaxGB, $MinFreeGB -ScriptBlock {
         param($maxGB, $minFreeGB)
@@ -157,5 +158,5 @@ if (-not $DryRun) {
 $runArgs = @('run') + $(if (-not $DryRun) { '--execute' }) + @('--console', 'series-s', $game)
 & $Exe @runArgs
 $code = $LASTEXITCODE
-if (-not $DryRun) { Receive-Job $watch -Wait -AutoRemoveJob }
+if (-not $DryRun -and -not $NoWatchdog) { Receive-Job $watch -Wait -AutoRemoveJob }
 "exit code $code"

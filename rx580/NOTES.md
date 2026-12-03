@@ -51,6 +51,8 @@ The skip groups (`rx580/skip`) hold shader hashes only. Where they came from: th
 
 That is the configuration behind the last row above (5 to 9 fps at 1080p output, 2/3 render scale). It turns sun shadows, sound decoding and many quality settings off; see the switches at the top of the file. The quality patches follow ToLIManl/VIctory-Hydra's engine.rs.
 
+`-NoWatchdog` disables the launcher's memory watchdog only. The game may exhaust RAM and commit, freeze Windows or be terminated by the system; save your work. This does not change Windows' GPU timeout or the game's own watchdogs.
+
 ## Logs for performance tests
 
 `victory` writes its normal diagnostic log to standard error; `run_rx580.ps1` does not create a log file by default. To capture both PowerShell output and the game's log outside the repository (Windows PowerShell, from the repository root):
