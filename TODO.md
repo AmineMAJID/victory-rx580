@@ -82,7 +82,7 @@ Une première version expérimentale est disponible : [guide et limites](rx580/B
 ### BUG-07 · Textures, murs et éclairage incorrects
 
 - [ ] Comparer une session avec les murs à une session sans murs ; tracer les lectures de streaming et les readbacks. Ne pas supposer une cause unique.
-- [ ] Auditer alias, invalidation et synchronisation des textures placées ; corriger le cas documenté où des écritures via une vue UAV placée sont perdues.
+- [ ] Auditer alias, invalidation et synchronisation des textures placées ; corriger le cas où les vues UAV placées ne peuvent pas être résolues. Le message de diagnostic distinguait incorrectement les vues SRV et UAV : sa correction ne restaure pas les écritures. Vérifier le type et l'adresse des vues concernées avec un nouveau log.
 - [ ] Vérifier les vues de formats incompatibles, la conversion de couleur et la cohérence des samplers statiques/dynamiques.
 - [ ] Distinguer texture manquante, limite VRAM, pipeline en cours de compilation et passe désactivée ; tester intérieur, extérieur, nuit et déplacement.
 
@@ -131,6 +131,7 @@ Optimisations ciblées : parcours des masques de mots modifiés par blocs de bit
 
 - [ ] Mesurer les dispatchs et barrières de l'émulation mesh ; adapter les lots sans perdre de groupes ni casser la synchronisation (dépend de BUG-05 et BUG-06).
 - [ ] Profiler les shaders les plus coûteux sur RX 580 et tester les optimisations de traduction individuellement.
+- [ ] Diagnostiquer les pipelines compute refusés par D3D12 (`0x80070057`) : récupérer les messages de la debug layer Windows, vérifier les shaders et root signatures concernés ; l'erreur seule ne précise pas le paramètre fautif.
 - [ ] Vérifier la correction des waves et des barrières et l'invalidation du cache à chaque changement de traduction.
 
 **Validation :** GPU/temps par image amélioré sur scènes peu et très denses, sans défaut visuel nouveau. Références : [`draw.rs`](crates/victory-gpu/src/draw.rs), [`emit/mod.rs`](crates/victory-shader/src/emit/mod.rs#L560), [`shader_cache.rs`](crates/victory-gpu/src/shader_cache.rs).

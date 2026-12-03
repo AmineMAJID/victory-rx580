@@ -19,6 +19,7 @@ param(
     [double]$MaxGB = 27,     # the game is closed above this much private memory
     [double]$MinFreeGB = 1.5,
     [switch]$NoWatchdog,    # disable the memory watchdog (risk of system-wide memory exhaustion)
+    [switch]$D3D12Debug,    # diagnostics build + Windows Graphics Tools; slower
     [switch]$DryRun,
     [string]$BenchmarkDir = '', # existing new directory outside the source tree
     [string]$BenchmarkRoute = "$PSScriptRoot\benchmark-route.txt"
@@ -57,6 +58,7 @@ $settings = @{
     MAP_THREADS = '1'; TITLE_HIGHEST = '-1'; THIN = '1'; THIN_THREADS = '4'; LAND_THREADS = '2'; PIPELINE_BOOK = '1'
 }
 foreach ($k in $settings.Keys) { Set-Item "Env:VICTORY_$k" $settings[$k] }
+if ($D3D12Debug) { $env:VICTORY_D3D12_DEBUG = '1' }
 if (-not $Sound) { $env:VICTORY_AUDIO = 'off' }
 if ($Fg -ge 2) { $env:VICTORY_IGPU_FG = "$Fg" }
 if ($FidelityFxDir) { $env:VICTORY_FIDELITYFX_DIR = $FidelityFxDir }

@@ -1186,7 +1186,14 @@ fn create() -> windows::core::Result<Host> {
         if debug {
             let mut layer: Option<ID3D12Debug> = None;
             match D3D12GetDebugInterface(&mut layer) {
-                Ok(()) => layer.iter().for_each(|l| l.EnableDebugLayer()),
+                Ok(()) => {
+                    if let Some(l) = &layer {
+                        l.EnableDebugLayer();
+                        tracing::info!("D3D12 debug layer enabled (VICTORY_D3D12_DEBUG=1)");
+                    } else {
+                        tracing::warn!("D3D12 debug layer returned no interface");
+                    }
+                }
                 Err(e) => tracing::warn!(error = %e, "no D3D12 debug layer"),
             }
             // GPU-based validation (`VICTORY_D3D12_GBV`): out-of-range

@@ -53,6 +53,8 @@ That is the configuration behind the last row above (5 to 9 fps at 1080p output,
 
 `-NoWatchdog` disables the launcher's memory watchdog only. The game may exhaust RAM and commit, freeze Windows or be terminated by the system; save your work. This does not change Windows' GPU timeout or the game's own watchdogs.
 
+For a pipeline-creation investigation, `-D3D12Debug` enables the D3D12 debug layer in a diagnostics build. Install Windows' optional Graphics Tools first; the runtime logs whether the layer was enabled or unavailable. Its messages can identify validation errors, but can interleave when pipelines are created concurrently. It slows the run and can produce a large log, so do not use it for FPS comparisons. This switch does not enable GPU-based validation. The launcher still uses its usual 8 GB-oriented settings; this is not a 4 GB profile.
+
 ## Logs for performance tests
 
 `victory` writes its normal diagnostic log to standard error; `run_rx580.ps1` does not create a log file by default. To capture both PowerShell output and the game's log outside the repository (Windows PowerShell, from the repository root):

@@ -4901,22 +4901,22 @@ fn make_twinned(
             }
             const BUFFER: u32 = 1;
             if resource[0] != BUFFER {
-                // shortcut: unordered access to a texture the title placed
-                // itself is not mirrored; give it a resource as shader
-                // views of such textures get when a dispatch writes one.
-                // Each texture is said once (the first 64), with how many times
-                // such a view was asked for so far: what shaders write through
-                // them is lost.
-                static SAID: Mutex<std::collections::BTreeSet<u64>> = Mutex::new(std::collections::BTreeSet::new());
-                static TIMES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-                let times = TIMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-                let at = u64::from(desc[10]) | u64::from(desc[11]) << 32;
+                // This branch can be reached by an SRV as well as a UAV.
+                // Do not report lost writes for an SRV; a zero address is
+                // also useful evidence, but does not prove the view was unused.
+                use super::placed_failure::Failure;
+                static SAID: Mutex<std::collections::BTreeSet<(usize, u64)>> = Mutex::new(std::collections::BTreeSet::new());
+                static TIMES: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
+                let address = u64::from(desc[10]) | u64::from(desc[11]) << 32;
+                let failure = Failure::new(*unordered, address);
+                let times = TIMES[failure.index()].fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
                 let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
-                if (said.len() < 64 && said.insert(at)) || times.is_power_of_two() {
+                if (said.len() < 64 && said.insert((failure.index(), address))) || times.is_power_of_two() {
                     tracing::warn!(
-                        address = format_args!("{at:#x}"),
+                        address = format_args!("{address:#x}"),
                         times,
-                        "placed unordered texture view not mirrored (null: writes through it are lost): resource {resource:?}, view {:?}",
+                        "{}: resource {resource:?}, view {:?}",
+                        failure.message(),
                         &desc[..10]
                     );
                 }
