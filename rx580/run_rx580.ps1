@@ -2,7 +2,9 @@
 # an elevated session has its own driver shader cache.
 #
 #   .\rx580\run_rx580.ps1 -GameDir D:\path\to\game
-#   .\rx580\run_rx580.ps1 -GameDir D:\path\to\game -Output 1280x720
+#   .\rx580\run_rx580.ps1 -GameDir D:\path\to\game -Output 1280x720 -Vram4GB
+#   .\rx580\run_rx580.ps1 -GameDir D:\path\to\game -Vram4GB -Mode Shaders
+#   .\rx580\run_rx580.ps1 -GameDir D:\path\to\game -Vram4GB -Mode WarmUsed
 #   .\rx580\run_rx580.ps1 -GameDir D:\path\to\game -DryRun     (checks the patches, does not start the game)
 #
 # D3D12Core.dll (Agility SDK) has to be in a D3D12 folder next to victory.exe.
@@ -10,6 +12,9 @@ param(
     [Parameter(Mandatory)][string]$GameDir,
     [string]$Exe = "$PSScriptRoot\..\target\release\victory.exe",
     [string]$Output = '1920x1080',
+    [switch]$Vram4GB,        # opt-in lower texture/memory settings, not automatic GPU selection
+    [ValidateSet('Run', 'Shaders', 'WarmUsed')][string]$Mode = 'Run',
+    [ValidateRange(1, 64)][int]$PrepareJobs = 2, # shader threads or pipeline worker processes
     [string]$FidelityFxDir = '',
     [switch]$Sound,          # audio decoding is off by default
     [switch]$SunShadow,      # sun shadows are off by default
@@ -24,6 +29,7 @@ param(
     [string]$BenchmarkDir = '', # existing new directory outside the source tree
     [string]$BenchmarkRoute = "$PSScriptRoot\benchmark-route.txt"
 )
+if ($Mode -ne 'Run' -and ($DryRun -or $BenchmarkDir)) { throw '-Mode Shaders/WarmUsed cannot be combined with -DryRun or -BenchmarkDir.' }
 if ($BenchmarkDir) {
     if ($DryRun -or $Fg -ge 2) { throw 'Benchmark cannot be used with -DryRun or frame generation.' }
     if (-not $PSBoundParameters.ContainsKey('Exe')) { $Exe = "$PSScriptRoot\..\target\diag\victory.exe" }
@@ -57,6 +63,14 @@ $settings = @{
     # 6 core CPU
     MAP_THREADS = '1'; TITLE_HIGHEST = '-1'; THIN = '1'; THIN_THREADS = '4'; LAND_THREADS = '2'; PIPELINE_BOOK = '1'
 }
+if ($Vram4GB) {
+    # Explicit opt-in; these are 4 GB-oriented defaults from the launcher
+    # reference, not an automatic adapter/VRAM detection or a hard VRAM cap.
+    $settings.POOL_BLOCK_MB = '8'; $settings.POOL_SPARE_BLOCKS = '2'; $settings.POOL_STAGING_BLOCKS = '1'
+    $settings.L0_MAX_MB = '2048'; $settings.CARD_ROOM_FOR_TARGETS_MB = '256'; $settings.CARD_BUFFERS_MB = '256'
+    $settings.TEXTURE_MAX = '512'; $settings.RENDER_SCALE = '0.5'
+}
+Write-Host $(if ($Vram4GB) { 'Settings: 4 GB-oriented profile (explicit opt-in)' } else { 'Settings: default 8 GB-oriented profile' })
 foreach ($k in $settings.Keys) { Set-Item "Env:VICTORY_$k" $settings[$k] }
 if ($D3D12Debug) { $env:VICTORY_D3D12_DEBUG = '1' }
 if (-not $Sound) { $env:VICTORY_AUDIO = 'off' }
@@ -140,6 +154,19 @@ if (-not (Test-Path (Join-Path $state 'modmenu.json'))) {
     Set-Content $skipFile $first
 }
 $env:VICTORY_SKIP_FILE = $skipFile
+
+# Both preparation modes inherit the same settings and cache configuration as
+# this launcher. They do not start the game, mod menu or memory watchdog.
+if ($Mode -ne 'Run') {
+    if ($Mode -eq 'Shaders') {
+        & $Exe shaders $GameDir --jobs $PrepareJobs
+    } else {
+        & $Exe warm --used --jobs $PrepareJobs
+    }
+    $code = $LASTEXITCODE
+    Write-Host "preparation exit code $code"
+    exit $code
+}
 
 if (-not $DryRun -and -not $NoMenu) {
     $menu = Join-Path $PSScriptRoot 'modmenu\bin\Release\net8.0-windows\modmenu.exe'

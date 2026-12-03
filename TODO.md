@@ -121,6 +121,7 @@ Optimisations ciblées : parcours des masques de mots modifiés par blocs de bit
 
 - [ ] Profiler et réduire les reconstructions/copies de descripteurs inchangés et la contention sur leurs heaps.
 - [ ] Précompiler en priorité les pipelines réellement utilisés ; tester la validité du cache après changement de pilote, de matériel ou de traduction. La préparation hors jeu ne marque plus les pipelines refusés comme prêts et sa liste dépend maintenant notamment de l'adaptateur ; à valider sur Windows.
+- [ ] Valider sous Windows `-Vram4GB`, `-Mode Shaders` et `-Mode WarmUsed` du script RX580 ; ils ne modifient pas OldWolf. Le profil est indicatif, pas une limite ferme de VRAM, et la préparation n'utilise pas le watchdog du jeu.
 - [ ] Vérifier la réutilisation réelle des shaders préparés : les conteneurs DXBC bruts sont désormais bornés à leur taille déclarée et l'empreinte de base du cache est affichée. Relever les fichiers ignorés, enregistrements illisibles et paramètres du launcher ; un scan ne garantit pas une couverture complète.
 - [ ] Afficher les dessins en attente et comparer caches froid/chaud ; éviter la compilation agressive de tous les pipelines sans limite.
 
