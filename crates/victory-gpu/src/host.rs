@@ -1380,6 +1380,14 @@ fn create() -> windows::core::Result<Host> {
 }
 
 impl Host {
+    /// Stable adapter properties for the offline pipeline warm-up fingerprint.
+    /// Unknown identity must not share a "completed" list with another GPU.
+    pub(crate) fn warm_adapter_identity(&self) -> Option<[u32; 5]> {
+        // SAFETY: a plain query on the live DXGI adapter.
+        let desc = unsafe { self.adapter.as_ref()?.GetDesc1().ok()? };
+        Some([desc.VendorId, desc.DeviceId, desc.SubSysId, desc.Revision, desc.Flags])
+    }
+
     /// The driver's version, as the system counts it (0: not known).
     pub(crate) fn driver(&self) -> i64 {
         let adapter = self.adapter.as_ref();

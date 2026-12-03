@@ -103,14 +103,13 @@ enum Command {
         #[arg(long)]
         warm: Option<PathBuf>,
     },
-    /// Translate every shader found (as `translate` finds them) into the
-    /// shader cache, so that no run has to: a few minutes, once per version
-    /// of the translator. Translations an earlier build of the same version
-    /// cached are made again, and those that came out different counted.
+    /// Translate the shaders found in the supplied files into the shader
+    /// cache. This does not find every shader or prepare game pipelines.
+    /// Translations an earlier build cached are refreshed.
     /// In diagnostics builds, VICTORY_LOG=debug shows skipped paths.
     Shaders {
         paths: Vec<PathBuf>,
-        /// Worker threads (default: every logical core).
+        /// Worker threads (default: up to four logical cores).
         #[arg(long)]
         jobs: Option<usize>,
         /// Also write every shader that does not translate to this file,

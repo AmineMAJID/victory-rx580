@@ -55,6 +55,16 @@ That is the configuration behind the last row above (5 to 9 fps at 1080p output,
 
 For a pipeline-creation investigation, `-D3D12Debug` enables the D3D12 debug layer in a diagnostics build. Launchers that clear environment variables can instead create an empty file at `%LOCALAPPDATA%\victory-rx580\enable-d3d12-debug` before the runtime starts; remove it after the diagnostic run. The file enables the layer for every diagnostics build using this mechanism while it exists, even if the environment switch is `0`; it does nothing in a non-diagnostics build. Install Windows' optional Graphics Tools first; the runtime logs whether the layer was enabled or unavailable. Its messages can identify validation errors, but can interleave when pipelines are created concurrently. It slows the run and can produce a large log, so do not use it for FPS comparisons. This switch does not enable GPU-based validation. The launcher still uses its usual 8 GB-oriented settings; this is not a 4 GB profile.
 
+## Offline shader and pipeline preparation
+
+`victory shaders <game-path>` scans readable files, translates the shader containers it finds and stores them in the configured shader cache. It reports skipped files and failed packed records; it cannot find every possible runtime shader, and it does not create the game's graphics pipelines. Shader workers default to at most four; `--jobs` can adjust that. `--list <path>` writes game-derived failure details and must stay outside the repository.
+
+The offline command and the game must use the same cache directory, adapter and translation settings. Compare the printed `shader cache base fingerprint` with the line in the game log: a mismatch means those translations will not share the same base key. A match is necessary but not sufficient: shader bytes and per-shader settings also matter. Launchers can override or clear environment settings; OldWolf's cache and profile are not automatically inherited by an independent command.
+
+`victory warm --used` prepares pipelines previously recorded by a game run with `VICTORY_PIPELINE_BOOK=1`. Its progress is specific to the adapter, driver, translator and relevant pipeline settings; refused pipelines are not recorded as ready. The driver's cache can still evict entries, and pipelines not recorded cannot be prepared this way. The stored title shaders and pipeline book are game-derived and stay in the user's cache, not the repository. Preparing all known pipelines can be slow and use substantial memory; its child processes isolate driver compiler failures but cannot guarantee stability. A shader or pipeline being cached does not prove its visual output correct, eliminate streaming stalls, or guarantee any FPS target.
+
+The Quadro P2000 wave64 refusals still need validation and possibly translator fixes: an old incompatible cache entry is retried, but some newly translated shaders can still require 64 lanes. Do not enable experimental wide-barrier conversions without validation.
+
 ## Logs for performance tests
 
 `victory` writes its normal diagnostic log to standard error; `run_rx580.ps1` does not create a log file by default. To capture both PowerShell output and the game's log outside the repository (Windows PowerShell, from the repository root):

@@ -120,7 +120,8 @@ Optimisations ciblées : parcours des masques de mots modifiés par blocs de bit
 ### PERF-03 · Descripteurs et compilation de pipelines
 
 - [ ] Profiler et réduire les reconstructions/copies de descripteurs inchangés et la contention sur leurs heaps.
-- [ ] Précompiler en priorité les pipelines réellement utilisés ; tester la validité du cache après changement de pilote, de matériel ou de traduction.
+- [ ] Précompiler en priorité les pipelines réellement utilisés ; tester la validité du cache après changement de pilote, de matériel ou de traduction. La préparation hors jeu ne marque plus les pipelines refusés comme prêts et sa liste dépend maintenant notamment de l'adaptateur ; à valider sur Windows.
+- [ ] Vérifier la réutilisation réelle des shaders préparés : les conteneurs DXBC bruts sont désormais bornés à leur taille déclarée et l'empreinte de base du cache est affichée. Relever les fichiers ignorés, enregistrements illisibles et paramètres du launcher ; un scan ne garantit pas une couverture complète.
 - [ ] Afficher les dessins en attente et comparer caches froid/chaud ; éviter la compilation agressive de tous les pipelines sans limite.
 
 **Validation :** moins de saccades et de travail CPU sans dessins manquants ni cache invalide. Références : [`port_descriptors.rs`](crates/victory-gpu/src/port_descriptors.rs), [`pipeline/known.rs`](crates/victory-gpu/src/pipeline/known.rs), [`pipeline/library.rs`](crates/victory-gpu/src/pipeline/library.rs).

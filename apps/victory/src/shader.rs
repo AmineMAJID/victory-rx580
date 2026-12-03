@@ -44,12 +44,15 @@ pub(crate) fn sources(data: &[u8]) -> Vec<Source<'_>> {
     if sgd5::is_sgd5(data) {
         out.extend(sgd5::records(data).map(Source::Packed));
     }
-    let raw = memchr::memmem::find_iter(data, b"DXBC")
-        .filter(|&offset| Container::parse(&data[offset..]).is_ok())
-        .map(|offset| Source::Raw {
-            offset,
-            data: &data[offset..],
-        });
+    let raw = memchr::memmem::find_iter(data, b"DXBC").filter_map(|offset| {
+        let tail = &data[offset..];
+        // A container's input must end at its declared size. Including the
+        // rest of the file changes its hash and the shader cache key, so a
+        // runtime that supplies just this shader cannot use the translation.
+        Container::parse(tail).ok()?;
+        let size = u32::from_le_bytes(tail.get(0x18..0x1c)?.try_into().ok()?) as usize;
+        Some(Source::Raw { offset, data: tail.get(..size)? })
+    });
     out.extend(raw);
     out
 }
@@ -218,4 +221,48 @@ fn format_instruction(i: &Instruction, wave64: bool) -> String {
         None => format!("<{:?} {:#x}>", i.encoding, i.opcode),
     };
     format!("    {:06x}: {:<44} {text}", i.offset, words.join(" "))
+}
+
+#[cfg(test)]
+mod source_tests {
+    use super::*;
+
+    fn container(payload: &[u8]) -> Vec<u8> {
+        let mut out = vec![0u8; 44];
+        out[..4].copy_from_slice(b"DXBC");
+        let len = (out.len() + payload.len()) as u32;
+        out[24..28].copy_from_slice(&len.to_le_bytes());
+        out[28..32].copy_from_slice(&1u32.to_le_bytes());
+        out[32..36].copy_from_slice(&36u32.to_le_bytes());
+        out[36..40].copy_from_slice(b"HASH");
+        out[40..44].copy_from_slice(&(payload.len() as u32).to_le_bytes());
+        out.extend_from_slice(payload);
+        out
+    }
+
+    #[test]
+    fn embedded_containers_do_not_include_neighboring_data() {
+        let first = container(b"first");
+        let second = container(b"second");
+        let mut file = b"prefix".to_vec();
+        file.extend(&first);
+        file.extend(b"between");
+        file.extend(&second);
+        file.extend(b"suffix");
+        let raw: Vec<_> = sources(&file).into_iter().filter_map(|s| match s {
+            Source::Raw { offset, data } => Some((offset, data)),
+            _ => None,
+        }).collect();
+        assert_eq!(raw, vec![(6, first.as_slice()), (6 + first.len() + 7, second.as_slice())]);
+        assert_eq!(blake3::hash(raw[0].1), blake3::hash(&first));
+        assert_eq!(blake3::hash(raw[1].1), blake3::hash(&second));
+    }
+
+    #[test]
+    fn truncated_and_invalid_containers_are_not_found() {
+        let mut bad = container(b"body");
+        bad.pop();
+        assert!(sources(&bad).is_empty());
+        assert!(sources(b"DXBC but not a valid container").is_empty());
+    }
 }

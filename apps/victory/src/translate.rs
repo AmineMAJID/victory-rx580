@@ -410,14 +410,22 @@ pub fn run(
 
 /// Every shader found into the cache runs translate from.
 pub fn precompile(paths: Vec<PathBuf>, jobs: Option<usize>, list: Option<PathBuf>) -> Result<()> {
+    if let Some(path) = &list {
+        victory_core::ensure_outside_repo(path)?;
+    }
     let cfg = victory_core::Config::load()?;
-    victory_hle::modules::d3d12x::use_shader_cache(cfg.cache_subdir("shaders")?);
+    let shader_dir = cfg.cache_subdir("shaders")?;
+    victory_hle::modules::d3d12x::use_shader_cache(shader_dir.clone());
+    let fingerprint = victory_hle::modules::d3d12x::precompile_context().map_err(anyhow::Error::msg)?;
+    println!("shader cache: {}", shader_dir.display());
+    println!("shader cache base fingerprint: {fingerprint} (compare with the game's log)");
     let paths = crate::default_paths(paths)?;
     let threads =
-        jobs.unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get()));
+        jobs.unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get()).min(4)).max(1);
     let started = std::time::Instant::now();
     let seen = Mutex::new(HashSet::new());
     let done = AtomicUsize::new(0);
+    let unpack_failed = AtomicUsize::new(0);
     let failed = Mutex::new(BTreeMap::<String, (usize, String)>::new());
     let lines = Mutex::new(Vec::<String>::new());
     let mut scan = FileScan::new(MAX_FILE, false);
@@ -429,7 +437,13 @@ pub fn precompile(paths: Vec<PathBuf>, jobs: Option<usize>, list: Option<PathBuf
                 for _ in 0..threads.min(jobs.len()) {
                     s.spawn(|| {
                         while let Some(job) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) {
-                            let Some(bytes) = job.bytes() else { continue };
+                            let Some(bytes) = job.bytes() else {
+                                unpack_failed.fetch_add(1, Ordering::Relaxed);
+                                if list.is_some() {
+                                    lock(&lines).push(format!("unreadable\t{}{}\tpacked record could not be unpacked", path.display(), job.label()));
+                                }
+                                continue;
+                            };
                             let hash = blake3::hash(&bytes);
                             if !lock(&seen).insert(hash) {
                                 continue;
@@ -466,7 +480,7 @@ pub fn precompile(paths: Vec<PathBuf>, jobs: Option<usize>, list: Option<PathBuf
 ")?;
     }
     println!(
-        "{} shaders in the cache, {} do not translate, {:.0} s",
+        "{} shaders prepared, {} failed or require an unsupported wave size, {:.0} s",
         done.load(Ordering::Relaxed),
         failed.values().map(|f| f.0).sum::<usize>(),
         started.elapsed().as_secs_f64()
@@ -485,7 +499,12 @@ pub fn precompile(paths: Vec<PathBuf>, jobs: Option<usize>, list: Option<PathBuf
     for (why, (n, hash)) in failed {
         println!("  {n:>5}  {why}  (e.g. {hash})");
     }
+    let unpack_failed = unpack_failed.load(Ordering::Relaxed);
+    if unpack_failed > 0 {
+        println!("{unpack_failed} packed records could not be unpacked");
+    }
     println!("{scan}");
+    println!("Only shaders found in readable files were considered; this does not prepare graphics pipelines or prove complete game coverage.");
     Ok(())
 }
 

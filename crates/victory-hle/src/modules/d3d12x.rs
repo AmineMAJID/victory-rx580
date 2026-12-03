@@ -52,6 +52,18 @@ pub fn precompile(container: &[u8]) -> Result<bool, String> {
     }
 }
 
+/// Check offline shader-cache prerequisites and return the base fingerprint.
+pub fn precompile_context() -> Result<String, String> {
+    #[cfg(windows)]
+    {
+        victory_gpu::shader_cache::precompile_context()
+    }
+    #[cfg(not(windows))]
+    {
+        Err("no D3D12 host for shader precompilation".into())
+    }
+}
+
 /// Of the cached translations met since the start: those an earlier build
 /// of the translator made, those translated again, and those that came out
 /// different (`victory_gpu::shader_cache`).

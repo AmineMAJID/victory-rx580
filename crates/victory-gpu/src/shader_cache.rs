@@ -177,20 +177,31 @@ fn key_for(container: &[u8]) -> [u8; 32] {
     }
 }
 
+/// Check prerequisites before an offline scan and identify its cache settings.
+/// Equal fingerprints are necessary, not sufficient, for cache reuse: the
+/// shader bytes and shader-specific settings also need to match.
+pub fn precompile_context() -> Result<String, String> {
+    crate::host::host().ok_or_else(|| "no D3D12 host for shader precompilation".to_owned())?;
+    CACHE.get().ok_or_else(|| "shader cache is unavailable".to_owned())?;
+    Ok(blake3::Hash::from_bytes(build()).to_hex().to_string())
+}
+
 /// Puts the translation of `container` into the cache before any title asks
 /// for it (`victory shaders`): whether it was there already, or why it does
 /// not translate. The host is opened first, as a run does: what the card
 /// can do decides the form of some programs.
 pub fn precompile(container: &[u8]) -> Result<bool, String> {
-    let _ = crate::host::host();
-    let misses = MISSES.load(Ordering::Relaxed);
+    crate::host::host().ok_or_else(|| "no D3D12 host for shader precompilation".to_owned())?;
+    let cache = CACHE.get().ok_or_else(|| "shader cache is unavailable".to_owned())?;
     let translate = |c: &[u8]| victory_shader::emit::translate(c).map_err(|e| e.to_string());
-    match CACHE.get() {
-        Some(cache) => cached(cache, &key_for(container), container, translate, true)?,
-        None => translate(container)?,
-    };
-    // (Counts other threads' misses too: the caller only adds them up.)
-    Ok(MISSES.load(Ordering::Relaxed) == misses)
+    let (shader, hit, stored) = cached_by_with_status(cache, &key_for(container), SOURCE, container, translate, true)?;
+    if !stored {
+        return Err("shader was translated but could not be stored in the cache".to_owned());
+    }
+    if stale_wave_exceeds_host(&shader, victory_shader::emit::host_settings()[0]) {
+        return Err("translated shader requires a wave larger than the host supports".to_owned());
+    }
+    Ok(hit)
 }
 
 /// The translation of a console shader container, from the cache when
@@ -198,7 +209,14 @@ pub fn precompile(container: &[u8]) -> Result<bool, String> {
 pub(crate) fn host_shader(container: &[u8]) -> Result<HostShader, String> {
     let translate = |c: &[u8]| victory_shader::emit::translate(c).map_err(|e| e.to_string());
     match CACHE.get() {
-        Some(cache) => cached(cache, &key_for(container), container, translate, refresh_in_runs()),
+        Some(cache) => {
+            static SAID: AtomicBool = AtomicBool::new(false);
+            if !SAID.swap(true, Ordering::Relaxed) {
+                let base = blake3::Hash::from_bytes(build()).to_hex().to_string();
+                tracing::info!(fingerprint = %base, "shader cache base fingerprint (offline preparation must match)");
+            }
+            cached(cache, &key_for(container), container, translate, refresh_in_runs())
+        }
         None => translate(container),
     }
 }
@@ -274,6 +292,20 @@ fn cached_by(
     translate: impl Fn(&[u8]) -> Result<HostShader, String> + Send + Sync,
     refresh: bool,
 ) -> Result<HostShader, String> {
+    cached_by_with_status(cache, build, source, container, translate, refresh).map(|(shader, _, _)| shader)
+}
+
+/// The hit flag is per conversion, not inferred from a global miss counter:
+/// other workers can translate concurrently. The third field says that a
+/// readable entry exists, rather than an uncached fallback translation.
+fn cached_by_with_status(
+    cache: &Cache,
+    build: &[u8; 32],
+    source: &str,
+    container: &[u8],
+    translate: impl Fn(&[u8]) -> Result<HostShader, String> + Send + Sync,
+    refresh: bool,
+) -> Result<(HostShader, bool, bool), String> {
     let input = [&build[..], container].concat();
     let converter = Translate {
         translate,
@@ -319,13 +351,13 @@ fn cached_by(
             };
             counter.fetch_add(1, Ordering::Relaxed);
             tracing::debug!(path = %path.display(), "shader {what}");
-            return Ok(shader);
+            return Ok((shader, !ran, true));
         }
         tracing::debug!(path = %path.display(), "unreadable shader cache entry; translating again");
         let _ = std::fs::remove_file(&path);
     }
     MISSES.fetch_add(1, Ordering::Relaxed);
-    (converter.translate)(container)
+    (converter.translate)(container).map(|shader| (shader, false, false))
 }
 
 const MAGIC: &[u8; 4] = b"VSH3";
@@ -614,6 +646,17 @@ mod tests {
         assert_eq!(cached_by(&cache, &build, "new", container, new, false), Ok(shader_with_wave(32)));
         assert_eq!(runs.load(Ordering::Relaxed), 2);
         victory_shader::emit::set_thread_max_wave(None);
+    }
+
+    #[test]
+    fn reports_the_actual_entry_hit_per_call() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = Cache::open(dir.path()).unwrap();
+        let build = [17u8; 32];
+        let translate = |_: &[u8]| Ok(shader());
+        assert_eq!(cached_by_with_status(&cache, &build, "build", b"one", translate, true), Ok((shader(), false, true)));
+        assert_eq!(cached_by_with_status(&cache, &build, "build", b"two", translate, true), Ok((shader(), false, true)));
+        assert_eq!(cached_by_with_status(&cache, &build, "build", b"one", translate, true), Ok((shader(), true, true)));
     }
 
     #[test]

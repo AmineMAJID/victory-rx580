@@ -248,12 +248,29 @@ pub fn keys(dir: &Path) -> Vec<String> {
 
 /// What a driver's cached pipelines depend on besides the title's: the
 /// translator with its settings, and the driver.
-pub fn fingerprint() -> String {
-    let mut h = blake3::Hasher::new();
-    h.update(&crate::shader_cache::translation());
-    if let Some(host) = crate::host::host() {
-        h.update(&host.driver().to_le_bytes());
+pub fn fingerprint() -> Option<String> {
+    let host = crate::host::host()?;
+    let adapter = host.warm_adapter_identity()?;
+    let driver = host.driver();
+    if driver == 0 {
+        return None;
     }
+    Some(warm_fingerprint(&crate::shader_cache::translation(), env!("VICTORY_TRANSLATOR"), adapter, driver, super::host::bounded_root_srvs()))
+}
+
+fn warm_fingerprint(translation: &[u8; 32], source: &str, adapter: [u32; 5], driver: i64, bounded: bool) -> String {
+    let mut h = blake3::Hasher::new();
+    // Invalidate old done lists, which also marked refused pipelines as done.
+    h.update(b"warm-done-v2");
+    h.update(translation);
+    // The translator's version alone can be shared by different builds.
+    h.update(source.as_bytes());
+    h.update(include_bytes!("host.rs"));
+    h.update(&[u8::from(bounded)]);
+    for value in adapter {
+        h.update(&value.to_le_bytes());
+    }
+    h.update(&driver.to_le_bytes());
     h.finalize().to_hex()[..16].to_owned()
 }
 
@@ -270,7 +287,13 @@ pub fn use_translations(dir: PathBuf) {
 pub fn make(dir: &Path, which: &[usize], mut each: impl FnMut(usize, Option<(f64, bool)>)) {
     let mut places = HashMap::new();
     walk_shaders(dir, |stage, hash, at, len| { let _ = places.insert(hash, (stage, at, len)); });
-    let Ok(mut file) = std::fs::File::open(dir.join(SHADERS)) else { return };
+    let Ok(mut file) = std::fs::File::open(dir.join(SHADERS)) else {
+        for &n in which {
+            each(n, None);
+            each(n, Some((0.0, false)));
+        }
+        return;
+    };
     let wanted: HashSet<usize> = which.iter().copied().collect();
     let mut entries = HashMap::new();
     walk_pipelines(dir, |n, bytes| {
@@ -286,10 +309,10 @@ pub fn make(dir: &Path, which: &[usize], mut each: impl FnMut(usize, Option<(f64
         Some(bytes)
     };
     for n in which {
-        let Some(entry) = entries.get(n) else { continue };
         each(*n, None);
         let began = std::time::Instant::now();
-        let made = parse(entry, &mut read)
+        let made = entries.get(n)
+            .and_then(|entry| parse(entry, &mut read))
             .and_then(|(shaders, g)| HostPipeline::new(&shaders, g.as_deref()))
             .is_some();
         each(*n, Some((began.elapsed().as_secs_f64() * 1e3, made)));
@@ -466,6 +489,18 @@ impl GraphicsState {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn warm_progress_depends_on_adapter_driver_and_translation() {
+        let make = |translation, source, adapter, driver, bounded| super::warm_fingerprint(translation, source, adapter, driver, bounded);
+        let base = make(&[1; 32], "one", [1, 2, 3, 4, 5], 42, true);
+        assert_eq!(base, make(&[1; 32], "one", [1, 2, 3, 4, 5], 42, true));
+        assert_ne!(base, make(&[2; 32], "one", [1, 2, 3, 4, 5], 42, true));
+        assert_ne!(base, make(&[1; 32], "two", [1, 2, 3, 4, 5], 42, true));
+        assert_ne!(base, make(&[1; 32], "one", [1, 9, 3, 4, 5], 42, true));
+        assert_ne!(base, make(&[1; 32], "one", [1, 2, 3, 4, 5], 43, true));
+        assert_ne!(base, make(&[1; 32], "one", [1, 2, 3, 4, 5], 42, false));
+    }
+
     use super::*;
 
     #[test]

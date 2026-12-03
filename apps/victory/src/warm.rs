@@ -33,10 +33,11 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
     }
     let began = Instant::now();
     victory_hle::known_pipelines::use_translations(dir.with_file_name("shaders"));
-    let fingerprint = known::fingerprint();
+    let fingerprint = known::fingerprint().context("cannot identify the D3D12 adapter and driver for pipeline warm-up")?;
     let done_file = dir.join("warm-done.txt");
     let bad_file = dir.join("warm-bad.txt");
     let keys = known::keys(&dir);
+    anyhow::ensure!(!keys.is_empty(), "no recorded pipelines in {}; record a game session with VICTORY_PIPELINE_BOOK=1 before warming pipelines", dir.display());
     let listed = std::fs::read_to_string(&done_file).unwrap_or_default();
     let mut done: HashSet<&str> = HashSet::new();
     for line in listed.lines() {
@@ -89,7 +90,9 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
                 println!("{count} of {}, {:.0} s", all.len(), began.elapsed().as_secs_f64());
             }
             drop(state);
-            let _ = writeln!(lock(&done_out), "{fingerprint} {}", keys[n]);
+            if let Err(e) = record_success(&mut *lock(&done_out), &fingerprint, &keys[n], there) {
+                eprintln!("could not save pipeline warm-up progress: {e}");
+            }
         },
         |n, why| {
             println!("pipeline {n} {}: {why}", keys[n]);
@@ -110,6 +113,14 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
         times.last().copied().unwrap_or(0.0),
         times.iter().sum::<f64>() / 1e3
     );
+    Ok(())
+}
+
+/// A refused pipeline has not been prepared; retry it on a later run.
+fn record_success(out: &mut impl Write, fingerprint: &str, key: &str, made: bool) -> std::io::Result<()> {
+    if made {
+        writeln!(out, "{fingerprint} {key}")?;
+    }
     Ok(())
 }
 
@@ -135,7 +146,7 @@ fn run_batches(
                         }
                         let outcome = start(rest)
                             .context("could not start warm worker")
-                            .and_then(|process| child(process, &each));
+                            .and_then(|process| child(process, rest, &each));
                         match outcome {
                             Ok(Some((made, why))) => {
                                 let remaining = &rest[made.min(rest.len())..];
@@ -179,7 +190,7 @@ fn start_worker(these: &[usize]) -> Result<Child> {
 }
 
 /// On abnormal exit, return the number of reports before the failure and the exit reason.
-fn child(mut process: Child, mut each: impl FnMut(usize, f64, bool)) -> Result<Option<(usize, String)>> {
+fn child(mut process: Child, expected: &[usize], mut each: impl FnMut(usize, f64, bool)) -> Result<Option<(usize, String)>> {
     let Some(out) = process.stdout.take() else {
         let _ = process.kill();
         process.wait().context("warm worker stdout unavailable, failed to reap worker")?;
@@ -189,6 +200,7 @@ fn child(mut process: Child, mut each: impl FnMut(usize, f64, bool)) -> Result<O
     let (heard, over) = (Mutex::new(Instant::now()), AtomicBool::new(false));
     let hung = AtomicBool::new(false);
     let mut made = 0;
+    let mut protocol_error = false;
     std::thread::scope(|s| {
         s.spawn(|| {
             while !over.load(Ordering::Relaxed) {
@@ -207,6 +219,10 @@ fn child(mut process: Child, mut each: impl FnMut(usize, f64, bool)) -> Result<O
                 && let (Some(n), Some(ms), Some(there)) = (words.next(), words.next(), words.next())
                 && let (Ok(n), Ok(ms)) = (n.parse(), ms.parse())
             {
+                if expected.get(made) != Some(&n) || !matches!(there, "0" | "1") {
+                    protocol_error = true;
+                    continue;
+                }
                 made += 1;
                 each(n, ms, there == "1");
             }
@@ -214,8 +230,10 @@ fn child(mut process: Child, mut each: impl FnMut(usize, f64, bool)) -> Result<O
         over.store(true, Ordering::Relaxed);
     });
     let status = lock(&process).wait();
+    anyhow::ensure!(!protocol_error, "warm worker returned unexpected pipeline reports");
     let well = status.as_ref().is_ok_and(|s| s.success());
     if well {
+        anyhow::ensure!(made == expected.len(), "warm worker exited without reporting every pipeline ({made} of {})", expected.len());
         return Ok(None);
     }
     let why = if hung.load(Ordering::Relaxed) {
@@ -264,6 +282,15 @@ mod tests {
     }
 
     #[test]
+    fn only_successful_pipelines_are_recorded() {
+        let mut out = Vec::new();
+        record_success(&mut out, "gpu", "refused", false).unwrap();
+        assert!(out.is_empty());
+        record_success(&mut out, "gpu", "ready", true).unwrap();
+        assert_eq!(out, b"gpu ready\n");
+    }
+
+    #[test]
     fn missing_executable_leaves_the_batch_pending() {
         let missing = std::env::temp_dir().join(format!("victory-missing-worker-{}.exe", std::process::id()));
         assert!(!missing.try_exists().unwrap());
@@ -299,6 +326,21 @@ mod tests {
         )
         .unwrap_err();
         assert!(format!("{error:#}").contains("stdout"));
+    }
+
+    #[test]
+    fn successful_worker_must_report_the_entire_batch_in_order() {
+        for script in ["echo made 7 1 1", "echo made 8 1 1&echo made 7 1 1"] {
+            let done = Mutex::new(Vec::new());
+            let error = run_batches(
+                &[7, 8], 1,
+                |_| fake_child(script, Stdio::piped()),
+                |n, _, _| lock(&done).push(n),
+                |_, _| panic!("incomplete output is not a driver crash"),
+            ).unwrap_err();
+            assert!(format!("{error:#}").contains("warm worker"));
+            assert!(!lock(&done).contains(&8));
+        }
     }
 
     #[test]
