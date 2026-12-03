@@ -132,7 +132,7 @@ Optimisations ciblées : parcours des masques de mots modifiés par blocs de bit
 
 - [ ] Mesurer les dispatchs et barrières de l'émulation mesh ; adapter les lots sans perdre de groupes ni casser la synchronisation (dépend de BUG-05 et BUG-06).
 - [ ] Profiler les shaders les plus coûteux sur RX 580 et tester les optimisations de traduction individuellement.
-- [ ] Pipelines compute refusés (`0x80070057`) : le log P2000 rapporte une demande wave64 sur un GPU wave32 ; les messages pouvant s'entremêler, confirmer pour chaque shader. Les anciennes traductions incompatibles sont désormais retraduites ciblément ; la traduction courante peut encore échouer ou demander wave64. Valider sur Windows, puis examiner les shaders concernés si le problème persiste.
+- [ ] Pipelines compute refusés (`0x80070057`) : le log P2000 rapporte une demande wave64 sur un GPU wave32 ; les messages pouvant s'entremêler, confirmer pour chaque shader. Le traducteur essaie désormais les formes exactes après jump threading sur les hôtes wave32 ; la traduction peut encore exiger wave64. Le cache wave32 est invalidé pour ce changement, pas celui des autres cartes. Valider sur Windows, puis examiner les shaders concernés si le problème persiste.
 - [ ] Vérifier la correction des waves et des barrières et l'invalidation du cache à chaque changement de traduction. Ne pas activer les conversions approximatives ou les barrières expérimentales sans validation.
 - [ ] Valider sur Windows la séparation des root signatures de l'éclairage ambiant : Radiance/Air ne doivent plus lier leur UAV comme SRV ; Resolve doit recevoir une SRV de profondeur. Vérifier les autres erreurs de descripteurs et les viewport/scissor, sans supposer que toutes viennent de ce cas.
 

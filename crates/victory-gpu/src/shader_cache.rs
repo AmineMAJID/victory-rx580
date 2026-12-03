@@ -151,10 +151,21 @@ fn build() -> [u8; 32] {
     });
     let mut hash = blake3::Hasher::new();
     hash.update(fixed);
-    for value in victory_shader::emit::host_settings() {
+    let settings = victory_shader::emit::host_settings();
+    for value in settings {
         hash.update(&value.to_le_bytes());
     }
+    // The wave64-to-wave32 retry and barrier policy changed. Invalidate only
+    // 32-lane hosts; other cards keep their existing translation cache.
+    if let Some(epoch) = wave_cache_epoch(settings[0]) {
+        hash.update(epoch);
+    }
     *hash.finalize().as_bytes()
+}
+
+/// The translator retry policy only changed for 32-lane hosts.
+fn wave_cache_epoch(host_max: u32) -> Option<&'static [u8]> {
+    (host_max == 32).then_some(b"wave64-threaded-exact-v1".as_slice())
 }
 
 /// What tells one set of translations from another ([`build`]).
@@ -612,6 +623,14 @@ mod tests {
         dxil[64..68].copy_from_slice(&min.to_le_bytes());
         s.dxil = dxil;
         s
+    }
+
+    #[test]
+    fn wave_retry_cache_epoch_does_not_invalidate_other_hosts() {
+        assert!(wave_cache_epoch(32).is_some());
+        for max in [0, 16, 64, 128] {
+            assert!(wave_cache_epoch(max).is_none());
+        }
     }
 
     #[test]

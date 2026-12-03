@@ -555,6 +555,22 @@ pub fn emit(
     io: &io::Io,
     res: &resource::Resources,
 ) -> Result<HostShader, ShaderError> {
+    emit_inner(c, native, p, st, io, res, true, true).map(|(shader, _)| shader)
+}
+
+/// Run the wave-aware retries again after proven jump threading. A threaded
+/// program gets at most one attempt, and only exact wave conversions are
+/// enabled by this new path. The existing paths keep their configured policy.
+fn emit_inner(
+    c: &Container,
+    native: &NativeProgram,
+    p: &ir::Program,
+    st: &structure::Structured,
+    io: &io::Io,
+    res: &resource::Resources,
+    allow_threading: bool,
+    allow_approximate: bool,
+) -> Result<(HostShader, Option<u32>), ShaderError> {
     // (what an earlier program's lowering on this thread left behind)
     lower::take_needs();
     let original = emit_program(c, native, p, st, io, res);
@@ -590,7 +606,7 @@ pub fn emit(
         // the same way last of all, each half-wave giving its own results
         // (approximate: a tile-wide result becomes two half-tile ones);
         // `VICTORY_WAVE_LOCAL=idiom` refuses those instead.
-        let strict = std::env::var_os("VICTORY_WAVE_LOCAL").is_some_and(|v| v == "idiom");
+        let strict = !allow_approximate || std::env::var_os("VICTORY_WAVE_LOCAL").is_some_and(|v| v == "idiom");
         let idiom = |p: &ir::Program, st: &structure::Structured| match lower::wave_local(p, st) {
             Ok(()) => true,
             Err((offset, what)) => {
@@ -619,7 +635,7 @@ pub fn emit(
                 let again = emit_program(c, native, p, st, io, res);
                 report(name, &again);
                 if done(&again) {
-                    return again.map(|(shader, _)| shader);
+                    return again;
                 }
             }
         }
@@ -644,7 +660,7 @@ pub fn emit(
                     let again = emit_program(c, native, p, st, io, res);
                     report("without skips, scalars followed", &again);
                     if done(&again) {
-                        return again.map(|(shader, _)| shader);
+                        return again;
                     }
                 }
                 // Still stopped where not every lane runs: the per-lane branches around
@@ -661,7 +677,7 @@ pub fn emit(
                         let again = widen(c, native, base, why);
                         report("wave-wide branches", &again);
                         if done(&again) {
-                            return again.map(|(shader, _)| shader);
+                            return again;
                         }
                     }
                 }
@@ -679,7 +695,7 @@ pub fn emit(
                     let local = lower::with_local_waves(|| emit_program(c, native, p, st, io, res));
                     report(&format!("local waves ({}), {name}", if exact { "idiom" } else { "APPROXIMATE" }), &local);
                     if done(&local) {
-                        return local.map(|(shader, _)| shader);
+                        return local;
                     }
                 }
             }
@@ -687,7 +703,7 @@ pub fn emit(
                 let local = lower::with_local_waves(|| emit_program(c, native, p, st, io, res));
                 report(if exact { "local waves (idiom)" } else { "local waves (APPROXIMATE)" }, &local);
                 if done(&local) {
-                    return local.map(|(shader, _)| shader);
+                    return local;
                 }
             }
         }
@@ -699,14 +715,14 @@ pub fn emit(
                         let local = lower::with_local_waves_any(|| emit_program(c, native, p, st, io, res));
                         report(&format!("local waves (APPROXIMATE, any mask), {name}"), &local);
                         if done(&local) {
-                            return local.map(|(shader, _)| shader);
+                            return local;
                         }
                     }
                 }
                 let local = lower::with_local_waves_any(|| emit_program(c, native, p, st, io, res));
                 report("local waves (APPROXIMATE, any mask)", &local);
                 if done(&local) {
-                    return local.map(|(shader, _)| shader);
+                    return local;
                 }
             }
         }
@@ -718,7 +734,7 @@ pub fn emit(
         Err(ShaderError::Unsupported { what, .. })
             if native.stage == HwStage::Cs
                 && what == lower::LANE_MASK
-                && std::env::var_os("VICTORY_WAVE_WIDE").is_none_or(|v| v != "0") =>
+                && wave_wide_retry_allowed(native.wave64, lower::host_max_wave(), std::env::var_os("VICTORY_WAVE_WIDE").as_deref()) =>
         {
             let again = widen(c, native, p, std::env::var_os("VICTORY_WAVE_WHY").is_some());
             match again {
@@ -728,21 +744,52 @@ pub fn emit(
         }
         other => other,
     };
-    let original = original.map(|(shader, _)| shader);
-    // Retry unsupported programs only. Threading can separate an unknown
-    // register value from its apparent use on a mutually exclusive path.
-    if !matches!(original, Err(ShaderError::Unsupported { .. })) {
+    // Threading separates values on mutually exclusive paths. On a narrow
+    // host it can also expose a safe way to split a program that otherwise
+    // kept wave64. Never replace a working original with a failed retry or
+    // one that still requires wave64.
+    let narrow = native.stage == HwStage::Cs && native.wave64 && lower::host_max_wave() == 32;
+    let has_wave64 = narrow && matches!(&original, Ok((_, Some(64))));
+    if !allow_threading || (!has_wave64 && !matches!(&original, Err(ShaderError::Unsupported { .. }))) {
         return original;
     }
     let edges = threading::constant_edges(p, st);
     if edges.is_empty() {
         return original;
     }
-    let p = ir::thread_edges(p, &edges)?;
-    let st = structure::structure(&p)?;
-    let io = io::raise(&p, native)?;
-    let res = resource::track(&p, &native.layout, native.stage, Some(&st))?;
-    emit_program(c, native, &p, &st, &io, &res).map(|(shader, _)| shader)
+    let retry = (|| {
+        let p = ir::thread_edges(p, &edges)?;
+        let st = structure::structure(&p)?;
+        let io = io::raise(&p, native)?;
+        let res = resource::track(&p, &native.layout, native.stage, Some(&st))?;
+        if narrow {
+            emit_inner(c, native, &p, &st, &io, &res, false, false)
+        } else {
+            emit_program(c, native, &p, &st, &io, &res)
+        }
+    })();
+    choose_threaded(original, retry, has_wave64)
+}
+
+/// Keep the original wave64 result if threading cannot improve it. Errors
+/// retain the old behaviour of reporting the threaded attempt's result.
+fn choose_threaded<T>(original: Result<(T, Option<u32>), ShaderError>, retry: Result<(T, Option<u32>), ShaderError>, has_wave64: bool) -> Result<(T, Option<u32>), ShaderError> {
+    if has_wave64 && !matches!(&retry, Ok((_, wave)) if *wave != Some(64)) {
+        original
+    } else {
+        retry
+    }
+}
+
+/// The 64-to-32 wide form can put group barriers in branches and loops and
+/// previously caused device loss. It must remain opt-in, including the
+/// LANE_MASK retry. The no-barrier same-wave form retains its old default.
+fn wave_wide_retry_allowed(wave64: bool, host_max: u32, setting: Option<&std::ffi::OsStr>) -> bool {
+    if wave64 && host_max == 32 {
+        setting.is_some_and(|v| v == "1")
+    } else {
+        setting.is_none_or(|v| v != "0")
+    }
 }
 
 /// `p` (a console wave64 compute program on a host of 32-lane waves) with the per-lane
@@ -1077,6 +1124,66 @@ mod tests {
     use super::bitcode::Attr;
     use super::lower::LOOP_LIMIT;
     use super::parse_loop_limit;
+
+    #[test]
+    fn narrow_wave_retry_keeps_the_original_when_it_does_not_improve() {
+        use crate::ShaderError;
+        let err = || ShaderError::Unsupported { offset: 0, what: "test" };
+        assert_eq!(super::choose_threaded(Ok((1, Some(64))), Ok((2, Some(32))), true), Ok((2, Some(32))));
+        assert_eq!(super::choose_threaded(Ok((1, Some(64))), Ok((2, None)), true), Ok((2, None)));
+        assert_eq!(super::choose_threaded(Ok((1, Some(64))), Ok((2, Some(64))), true), Ok((1, Some(64))));
+        assert_eq!(super::choose_threaded(Ok((1, Some(64))), Err(err()), true), Ok((1, Some(64))));
+        assert_eq!(super::choose_threaded(Err(err()), Ok((2, Some(32))), false), Ok((2, Some(32))));
+        assert_eq!(super::choose_threaded::<u8>(Err(err()), Err(err()), false), Err(err()));
+    }
+
+    #[test]
+    fn wave64_reduction_uses_the_host_wave_target() {
+        use crate::native::{ComputeIo, HwStage, NativeProgram, StageIo};
+        let mut words = vec![0x7E0E_0281u32]; // v_mov_b32 v7, 1
+        words.extend_from_slice(&super::wave::WAVE_OR_V7_TO_S7);
+        words.push(0xBF81_0000);
+        let native = NativeProgram {
+            stage: HwStage::Cs,
+            wave64: true,
+            vgprs: 8,
+            layout: vec![],
+            used: vec![],
+            io: StageIo::Cs(ComputeIo { rsrc2: 0, threads: [64, 1, 1] }),
+            code: words.iter().flat_map(|w| w.to_le_bytes()).collect(),
+        };
+        let p = crate::ir::build(&native.code, true, native.vgprs).unwrap();
+        let st = crate::structure::structure(&p).unwrap();
+        let io = crate::io::raise(&p, &native).unwrap();
+        let res = crate::resource::track(&p, &native.layout, native.stage, Some(&st)).unwrap();
+        let bytes = crate::dxbc::build(&[]);
+        let c = crate::Container::parse(&bytes).unwrap();
+        struct Reset;
+        impl Drop for Reset { fn drop(&mut self) { super::set_thread_max_wave(None); } }
+        let _reset = Reset;
+        for (host, expected) in [(32, Some(32)), (64, Some(64))] {
+            super::set_thread_max_wave(Some(host));
+            let (shader, wave) = super::emit_inner(&c, &native, &p, &st, &io, &res, true, true).unwrap();
+            assert_eq!(wave, expected, "host wave maximum {host}");
+            assert_eq!(shader.stage, HwStage::Cs);
+        }
+    }
+
+    #[test]
+    fn cross_wave_branch_barriers_require_explicit_opt_in() {
+        use std::ffi::OsStr;
+        let check = super::wave_wide_retry_allowed;
+        assert!(!check(true, 32, None));
+        assert!(!check(true, 32, Some(OsStr::new("0"))));
+        assert!(check(true, 32, Some(OsStr::new("1"))));
+        assert!(!check(true, 32, Some(OsStr::new("other"))));
+        // Existing same-wave paths retain their previous default.
+        for (wave64, max) in [(false, 32), (true, 64), (false, 64), (true, 0)] {
+            assert!(check(wave64, max, None));
+            assert!(!check(wave64, max, Some(OsStr::new("0"))));
+            assert!(check(wave64, max, Some(OsStr::new("1"))));
+        }
+    }
 
     /// The LLVM text `dxc -dumpbin` prints for a DXIL container, when dxc
     /// is installed.

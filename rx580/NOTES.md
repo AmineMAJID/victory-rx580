@@ -63,7 +63,7 @@ The offline command and the game must use the same cache directory, adapter and 
 
 `victory warm --used` prepares pipelines previously recorded by a game run with `VICTORY_PIPELINE_BOOK=1`. Its progress is specific to the adapter, driver, translator and relevant pipeline settings; refused pipelines are not recorded as ready. The driver's cache can still evict entries, and pipelines not recorded cannot be prepared this way. The stored title shaders and pipeline book are game-derived and stay in the user's cache, not the repository. Preparing all known pipelines can be slow and use substantial memory; its child processes isolate driver compiler failures but cannot guarantee stability. A shader or pipeline being cached does not prove its visual output correct, eliminate streaming stalls, or guarantee any FPS target.
 
-The Quadro P2000 wave64 refusals still need validation and possibly translator fixes: an old incompatible cache entry is retried, but some newly translated shaders can still require 64 lanes. Do not enable experimental wide-barrier conversions without validation.
+The Quadro P2000 wave64 refusals still need validation: after proven jump threading, the translator now retries exact wave32 forms on 32-lane hosts, and keeps an original wave64 result if the retry cannot improve it. Some shaders can still require 64 lanes. The cross-wave branch/barrier form remains opt-in even for the lane-mask fallback; do not enable it without validation. This policy change uses a new shader-cache key on 32-lane hosts, without invalidating other hosts' cache sets.
 
 ## Logs for performance tests
 
