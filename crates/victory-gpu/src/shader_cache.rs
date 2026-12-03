@@ -10,7 +10,8 @@
 //!
 //! Each entry also names the build of the translator that made it (the
 //! BLAKE3 of its sources, `build.rs`). One of an earlier build is served
-//! as it is, and counted; `victory shaders` ([`precompile`]) translates it
+//! as it is, and counted, except when its required wave exceeds the known
+//! host maximum (then it is retried). `victory shaders` ([`precompile`]) translates it
 //! again, keeps the new one and says how many came out different (then
 //! the version should have been bumped). `VICTORY_SHADER_FRESH=1` does the
 //! same in a run; `VICTORY_SHADER_KEY=source` keys by the translator's
@@ -226,6 +227,32 @@ impl<F: Fn(&[u8]) -> Result<HostShader, String> + Send + Sync> Converter for Tra
     }
 }
 
+/// A stale translation that explicitly requires a larger wave than the host
+/// supports cannot create a pipeline. Retry it with the current translator;
+/// do not invalidate translations on cards that can run them. PSV0 runtime
+/// info contains the minimum wave lane count at byte 16 after its size word.
+fn stale_wave_exceeds_host(shader: &HostShader, host_max: u32) -> bool {
+    if host_max == 0 {
+        return false; // Unknown capability is not a reason to discard an entry.
+    }
+    let Ok(container) = victory_shader::Container::parse(&shader.dxil) else {
+        return false;
+    };
+    let Some(psv) = container.part(victory_shader::FourCC::PSV0) else {
+        return false;
+    };
+    let Some(size) = psv.data.get(..4).and_then(|s| s.try_into().ok()).map(u32::from_le_bytes) else {
+        return false;
+    };
+    if size < 24 || psv.data.get(4..).is_none_or(|info| size as usize > info.len()) {
+        return false;
+    }
+    psv.data.get(20..24)
+        .and_then(|s| s.try_into().ok())
+        .map(u32::from_le_bytes)
+        .is_some_and(|min| min > host_max)
+}
+
 /// `refresh`: an entry an earlier build of the translator made is
 /// translated again (and replaced) rather than served.
 fn cached(
@@ -262,7 +289,11 @@ fn cached_by(
             let ran = converter.ran.load(Ordering::Relaxed);
             if !ran && made_by != source.as_bytes() {
                 STALE.fetch_add(1, Ordering::Relaxed);
-                if refresh && old.is_none() {
+                let incompatible = stale_wave_exceeds_host(&shader, victory_shader::emit::host_settings()[0]);
+                if (refresh || incompatible) && old.is_none() {
+                    if incompatible && !refresh {
+                        tracing::info!(path = %path.display(), "cached shader requires a wave larger than the host supports; translating again");
+                    }
                     // Translated again in its place; what came out before
                     // is what the new one is compared with.
                     tracing::debug!(path = %path.display(), "shader cache entry of an earlier translator; translating again");
@@ -532,6 +563,57 @@ mod tests {
             }],
             mesh_emulation: None,
         }
+    }
+
+    // A minimal DXBC container with a PSV0 runtime info wave minimum.
+    fn shader_with_wave(min: u32) -> HostShader {
+        let mut s = shader();
+        let mut dxil = vec![0u8; 36 + 8 + 4 + 48];
+        dxil[..4].copy_from_slice(b"DXBC");
+        let len = dxil.len() as u32;
+        dxil[24..28].copy_from_slice(&len.to_le_bytes());
+        dxil[28..32].copy_from_slice(&1u32.to_le_bytes());
+        dxil[32..36].copy_from_slice(&36u32.to_le_bytes());
+        dxil[36..40].copy_from_slice(b"PSV0");
+        dxil[40..44].copy_from_slice(&52u32.to_le_bytes());
+        dxil[44..48].copy_from_slice(&48u32.to_le_bytes());
+        dxil[64..68].copy_from_slice(&min.to_le_bytes());
+        s.dxil = dxil;
+        s
+    }
+
+    #[test]
+    fn wave_detection_respects_host_and_bad_metadata() {
+        let wave64 = shader_with_wave(64);
+        assert!(stale_wave_exceeds_host(&wave64, 32));
+        assert!(!stale_wave_exceeds_host(&wave64, 64));
+        assert!(!stale_wave_exceeds_host(&wave64, 0));
+        assert!(!stale_wave_exceeds_host(&shader_with_wave(32), 32));
+        assert!(!stale_wave_exceeds_host(&shader_with_wave(0), 32));
+        let mut bad = wave64;
+        bad.dxil[44..48].copy_from_slice(&49u32.to_le_bytes());
+        assert!(!stale_wave_exceeds_host(&bad, 32));
+        assert!(!stale_wave_exceeds_host(&shader(), 32));
+    }
+
+    #[test]
+    fn incompatible_stale_wave_is_refreshed_only_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = Cache::open(dir.path()).unwrap();
+        let build = [42u8; 32];
+        let container = b"wave cache";
+        let runs = AtomicU64::new(0);
+        let old = |_: &[u8]| { runs.fetch_add(1, Ordering::Relaxed); Ok(shader_with_wave(64)) };
+        let new = |_: &[u8]| { runs.fetch_add(1, Ordering::Relaxed); Ok(shader_with_wave(32)) };
+        victory_shader::emit::set_thread_max_wave(Some(64));
+        assert_eq!(cached_by(&cache, &build, "old", container, old, false), Ok(shader_with_wave(64)));
+        assert_eq!(cached_by(&cache, &build, "new", container, new, false), Ok(shader_with_wave(64)));
+        assert_eq!(runs.load(Ordering::Relaxed), 1);
+        victory_shader::emit::set_thread_max_wave(Some(32));
+        assert_eq!(cached_by(&cache, &build, "new", container, new, false), Ok(shader_with_wave(32)));
+        assert_eq!(cached_by(&cache, &build, "new", container, new, false), Ok(shader_with_wave(32)));
+        assert_eq!(runs.load(Ordering::Relaxed), 2);
+        victory_shader::emit::set_thread_max_wave(None);
     }
 
     #[test]

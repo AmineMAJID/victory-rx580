@@ -53,6 +53,13 @@ pub(crate) enum Role {
     Air,
 }
 
+impl Role {
+    /// Only the resolve passes sample the scene's depth texture.
+    pub(crate) fn needs_depth(self) -> bool {
+        self == Self::Resolve
+    }
+}
+
 /// The program's part in this, by its name in the container.
 pub(crate) fn role(container: &[u8]) -> Option<Role> {
     let has = |name: &[u8]| container.windows(name.len()).any(|w| w == name);
@@ -241,7 +248,13 @@ fn shade() -> [f32; 2] {
 }
 
 const SOURCE: &str = r#"
+// KEEP and AIR do not read depth. Keep the other root parameter indices the
+// same, but do not declare an SRV table that would need a valid SRV for them.
+#if defined(KEEP) || defined(AIR)
+#define RS "RootConstants(num32BitConstants=16, b0), RootConstants(num32BitConstants=1, b1), DescriptorTable(UAV(u0)), UAV(u1), UAV(u2), UAV(u3)"
+#else
 #define RS "RootConstants(num32BitConstants=16, b0), DescriptorTable(SRV(t0)), DescriptorTable(UAV(u0)), UAV(u1), UAV(u2), UAV(u3)"
+#endif
 #define CX 64
 #define CY 36
 #define CELLS (CX * CY)
@@ -486,7 +499,8 @@ const POINT_BYTES: u64 = 160 * 90 * 48;
 pub(crate) const CELLS_AT: u32 = CELLS as u32;
 
 struct Pass {
-    root: ID3D12RootSignature,
+    root_depth: ID3D12RootSignature,
+    root_no_depth: ID3D12RootSignature,
     keep: ID3D12PipelineState,
     mean: ID3D12PipelineState,
     place: ID3D12PipelineState,
@@ -503,16 +517,18 @@ unsafe impl Send for Pass {}
 unsafe impl Sync for Pass {}
 
 fn make(device: &ID3D12Device, buffer: impl Fn(u64) -> Option<ID3D12Resource>) -> windows::core::Result<Pass> {
-    let mut root: Option<ID3D12RootSignature> = None;
+    let mut root_depth: Option<ID3D12RootSignature> = None;
+    let mut root_no_depth: Option<ID3D12RootSignature> = None;
     let mut pipeline = |part: &str, entry| -> windows::core::Result<ID3D12PipelineState> {
+        let root = if matches!(part, "KEEP" | "AIR") { &mut root_no_depth } else { &mut root_depth };
         let code = crate::host::compile(&format!("#define {part}\n{SOURCE}"), entry, s!("cs_5_1"))?;
         // SAFETY: the root signature is inside the shader; plain creations.
         unsafe {
             if root.is_none() {
-                root = Some(device.CreateRootSignature(0, &code)?);
+                *root = Some(device.CreateRootSignature(0, &code)?);
             }
             let desc = D3D12_COMPUTE_PIPELINE_STATE_DESC {
-                pRootSignature: std::mem::transmute_copy(&root),
+                pRootSignature: std::mem::transmute_copy(root),
                 CS: D3D12_SHADER_BYTECODE { pShaderBytecode: code.as_ptr().cast(), BytecodeLength: code.len() },
                 ..Default::default()
             };
@@ -527,7 +543,8 @@ fn make(device: &ID3D12Device, buffer: impl Fn(u64) -> Option<ID3D12Resource>) -
     let air = pipeline("AIR", s!("clear_air"))?;
     let made = |bytes| buffer(bytes).ok_or_else(windows::core::Error::empty);
     Ok(Pass {
-        root: root.ok_or_else(windows::core::Error::empty)?,
+        root_depth: root_depth.ok_or_else(windows::core::Error::empty)?,
+        root_no_depth: root_no_depth.ok_or_else(windows::core::Error::empty)?,
         keep,
         mean,
         place,
@@ -575,7 +592,7 @@ pub(crate) struct Views {
     /// The image the title's program just wrote.
     pub(crate) image: D3D12_GPU_DESCRIPTOR_HANDLE,
     /// The scene's depth, for [`Role::Resolve`].
-    pub(crate) depth: D3D12_GPU_DESCRIPTOR_HANDLE,
+    pub(crate) depth: Option<D3D12_GPU_DESCRIPTOR_HANDLE>,
     /// The size of the image, and how many slices it has.
     pub(crate) size: [u32; 2],
     pub(crate) slices: u32,
@@ -595,6 +612,9 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
         Set::Constant(level) => (0.0, level),
     };
     if role != Role::Radiance && constant == 0.0 && !KEPT.load(Ordering::Relaxed) {
+        return false;
+    }
+    if role.needs_depth() && views.depth.is_none() {
         return false;
     }
     if role == Role::Air && (constant > 0.0 || air() == 0.0) {
@@ -633,9 +653,14 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
     // these views need; buffers the list keeps.
     unsafe {
         uav_barrier(l);
-        l.SetComputeRootSignature(&pass.root);
+        let depth = if role.needs_depth() { views.depth } else { None };
+        l.SetComputeRootSignature(if depth.is_some() { &pass.root_depth } else { &pass.root_no_depth });
         l.SetComputeRoot32BitConstants(0, 16, words.as_ptr().cast(), 0);
-        l.SetComputeRootDescriptorTable(1, views.depth);
+        if let Some(depth) = depth {
+            l.SetComputeRootDescriptorTable(1, depth);
+        } else {
+            l.SetComputeRoot32BitConstant(1, 0, 0);
+        }
         l.SetComputeRootDescriptorTable(2, views.image);
         l.SetComputeRootUnorderedAccessView(3, pass.cells.GetGPUVirtualAddress());
         l.SetComputeRootUnorderedAccessView(4, pass.points.GetGPUVirtualAddress());
@@ -676,6 +701,13 @@ mod tests {
         assert_eq!(parse("0.8"), Set::Estimate(0.8));
         assert_eq!(parse("constant:0.3"), Set::Constant(0.3));
         assert_eq!(parse("constant:nan"), Set::Off);
+    }
+
+    #[test]
+    fn only_resolve_needs_depth() {
+        assert!(Role::Resolve.needs_depth());
+        assert!(!Role::Radiance.needs_depth());
+        assert!(!Role::Air.needs_depth());
     }
 
     #[test]

@@ -131,8 +131,9 @@ Optimisations ciblées : parcours des masques de mots modifiés par blocs de bit
 
 - [ ] Mesurer les dispatchs et barrières de l'émulation mesh ; adapter les lots sans perdre de groupes ni casser la synchronisation (dépend de BUG-05 et BUG-06).
 - [ ] Profiler les shaders les plus coûteux sur RX 580 et tester les optimisations de traduction individuellement.
-- [ ] Diagnostiquer les pipelines compute refusés par D3D12 (`0x80070057`) : récupérer les messages de la debug layer Windows, vérifier les shaders et root signatures concernés ; l'erreur seule ne précise pas le paramètre fautif.
-- [ ] Vérifier la correction des waves et des barrières et l'invalidation du cache à chaque changement de traduction.
+- [ ] Pipelines compute refusés (`0x80070057`) : le log P2000 rapporte une demande wave64 sur un GPU wave32 ; les messages pouvant s'entremêler, confirmer pour chaque shader. Les anciennes traductions incompatibles sont désormais retraduites ciblément ; la traduction courante peut encore échouer ou demander wave64. Valider sur Windows, puis examiner les shaders concernés si le problème persiste.
+- [ ] Vérifier la correction des waves et des barrières et l'invalidation du cache à chaque changement de traduction. Ne pas activer les conversions approximatives ou les barrières expérimentales sans validation.
+- [ ] Valider sur Windows la séparation des root signatures de l'éclairage ambiant : Radiance/Air ne doivent plus lier leur UAV comme SRV ; Resolve doit recevoir une SRV de profondeur. Vérifier les autres erreurs de descripteurs et les viewport/scissor, sans supposer que toutes viennent de ce cas.
 
 **Validation :** GPU/temps par image amélioré sur scènes peu et très denses, sans défaut visuel nouveau. Références : [`draw.rs`](crates/victory-gpu/src/draw.rs), [`emit/mod.rs`](crates/victory-shader/src/emit/mod.rs#L560), [`shader_cache.rs`](crates/victory-gpu/src/shader_cache.rs).
 
