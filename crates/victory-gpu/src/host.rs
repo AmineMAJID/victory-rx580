@@ -1182,14 +1182,18 @@ fn create() -> windows::core::Result<Host> {
     // SAFETY: plain D3D12 object creation with valid descriptions.
     unsafe {
         // The debug layer only in builds with diagnostics.
-        let debug = cfg!(feature = "diagnostics") && crate::switch::on("VICTORY_D3D12_DEBUG");
+        let debug = cfg!(feature = "diagnostics")
+            && crate::switch::debug_layer_requested(
+                std::env::var_os("VICTORY_D3D12_DEBUG").as_deref(),
+                std::env::var_os("LOCALAPPDATA").as_deref().map(std::path::Path::new),
+            );
         if debug {
             let mut layer: Option<ID3D12Debug> = None;
             match D3D12GetDebugInterface(&mut layer) {
                 Ok(()) => {
                     if let Some(l) = &layer {
                         l.EnableDebugLayer();
-                        tracing::info!("D3D12 debug layer enabled (VICTORY_D3D12_DEBUG=1)");
+                        tracing::info!("D3D12 debug layer enabled (environment switch or diagnostic marker)");
                     } else {
                         tracing::warn!("D3D12 debug layer returned no interface");
                     }
@@ -1316,6 +1320,9 @@ fn create() -> windows::core::Result<Host> {
         let messages = debug
             .then(|| device.cast::<ID3D12InfoQueue>().ok())
             .flatten();
+        if debug && messages.is_none() {
+            tracing::warn!("D3D12 diagnostic message queue unavailable; pipeline validation details cannot be logged");
+        }
         let queue: ID3D12CommandQueue = device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC {
             Type: D3D12_COMMAND_LIST_TYPE_DIRECT,
             ..Default::default()

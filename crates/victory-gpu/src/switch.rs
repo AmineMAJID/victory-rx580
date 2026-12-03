@@ -15,6 +15,15 @@ pub(crate) fn on(name: &str) -> bool {
     value_is_on(std::env::var_os(name).as_deref())
 }
 
+/// Launchers may clear `VICTORY_*` before starting the runtime. A diagnostics
+/// build can also request the D3D12 debug layer by a per-user marker file.
+/// The marker has no effect on non-diagnostics builds or other switches.
+#[cfg(any(test, windows))]
+pub(crate) fn debug_layer_requested(value: Option<&OsStr>, local_app_data: Option<&std::path::Path>) -> bool {
+    value_is_on(value)
+        || local_app_data.is_some_and(|dir| dir.join("victory-rx580").join("enable-d3d12-debug").is_file())
+}
+
 /// A switch that is on unless its variable is `0`, read once; with
 /// `VICTORY_AB` naming it (diagnostics builds, `crate::ab`), on and off while
 /// the title runs.
@@ -60,6 +69,24 @@ mod tests {
     #[test]
     fn one_is_on() {
         assert!(value_is_on(Some(OsStr::new("1"))));
+    }
+
+    #[test]
+    fn debug_layer_marker_or_environment_enable_it() {
+        use super::debug_layer_requested;
+        let root = std::env::temp_dir().join(format!("victory-debug-switch-{}", std::process::id()));
+        let dir = root.join("victory-rx580");
+        let marker = dir.join("enable-d3d12-debug");
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(!debug_layer_requested(None, Some(&root)));
+        assert!(!debug_layer_requested(Some(OsStr::new("0")), Some(&root)));
+        assert!(debug_layer_requested(Some(OsStr::new("1")), None));
+        std::fs::write(&marker, "").unwrap();
+        assert!(debug_layer_requested(None, Some(&root)));
+        assert!(debug_layer_requested(Some(OsStr::new("0")), Some(&root)));
+        std::fs::remove_file(&marker).unwrap();
+        assert!(!debug_layer_requested(None, Some(&root)));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
