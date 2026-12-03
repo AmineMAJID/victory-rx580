@@ -1464,6 +1464,43 @@ fn lane_constant_masks(st: &Structured) -> bool {
     false
 }
 
+/// Conservative wave64 mesh subset that does not communicate between lanes.
+/// The common mbcnt(-1) idiom computes the console lane index, which can be
+/// reconstructed from relabelled thread IDs without exchanging wave masks.
+/// All other cross-lane operations, shared LDS and wave-wide control flow
+/// must keep their existing wave64 requirement until separately handled.
+fn mesh_lane_index_only(p: &Program, st: &Structured, threads: u32, lds_bytes: u32) -> bool {
+    if lds_bytes != 0 || threads == 0 || threads % 64 != 0 || !st.wide.is_empty()
+        || !st.scc_some.is_empty() || lane_constant_masks(st)
+        || st.exits.iter().any(|e| matches!(e, LaneExit::Indirect))
+    {
+        return false;
+    }
+    p.blocks.iter().flat_map(|b| &b.insts).all(|inst| {
+        let name = inst.name();
+        if reads_mask_as_data(st, inst)
+            || name == "s_barrier"
+            || name == "v_readfirstlane_b32"
+            || matches!(name, "v_readlane_b32" | "v_writelane_b32")
+            || name.starts_with("ds_swizzle")
+            || name.contains("permute")
+            || name.starts_with("v_permlane")
+            || matches!(&inst.fields, Fields::Valu(v) if v.dpp.is_some())
+            || matches!(&inst.fields, Fields::Ds { .. })
+        {
+            return false;
+        }
+        if name.starts_with("v_mbcnt") {
+            return matches!(&inst.fields, Fields::Valu(v)
+                if matches!(v.src.first(), Some(Operand::Const(193) | Operand::Literal(u32::MAX)))
+                    && v.neg & 1 == 0 && v.abs & 1 == 0 && v.opsel == 0
+                    && v.opsel_hi == 0 && v.neg_hi == 0 && v.omod == 0
+                    && !v.clamp && v.sdwa.is_none());
+        }
+        true
+    })
+}
+
 /// The widest wave the host GPU runs (0: not known – no host-specific forms); see
 /// [`set_host_max_wave`].
 static HOST_MAX_WAVE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -2130,7 +2167,17 @@ impl<'a> Lower<'a> {
             s.lds_dwords = ms.lds_bytes.div_ceil(4);
             if emu_mesh {
                 console_lanes = has_console_lanes();
-                let wave = if x.native.wave64 { 64 } else { 32 };
+                let mut wave = if x.native.wave64 { 64 } else { 32 };
+                if x.native.wave64 && host_max_wave() == 32 && console_lanes
+                    && mesh_lane_index_only(p, x.st, ms.threads, ms.lds_bytes)
+                {
+                    // Each host wave receives a unique aligned block of 32
+                    // console lanes. All mesh indices and exports must use
+                    // that same relabelling, not the physical thread index.
+                    wave = 32;
+                    halves = Some(s.lds_dwords);
+                    s.lds_dwords += 1;
+                }
                 if !x.native.wave64 && host_min_wave() >= 64 {
                     if console_lanes || (ms.threads <= wave && s.lds_dwords > 0) {
                         emulate_wave32_on_64 = true;
@@ -5005,9 +5052,10 @@ impl<'a> Lower<'a> {
     }
 
     /// This thread's console lane (0..63): its relabelled thread index (`thread_id`), whose host
-    /// wave holds a 32-aligned run of console lanes. Without `exchange`: the host lane.
+    /// wave holds a 32-aligned run of console lanes. Without `exchange` (or
+    /// the mesh lane-index-only form): the host lane.
     fn console_lane(&mut self) -> V {
-        if self.exchange.is_none() {
+        if self.exchange.is_none() && !(self.mesh_emu.is_some() && self.halves.is_some()) {
             return self.lane_index();
         }
         if let Some(v) = self.clane {
@@ -5696,14 +5744,20 @@ impl<'a> Lower<'a> {
             return f;
         }
         let e = self.s.entry;
-        let f = self.s.op(
-            e,
-            "flattenedThreadIdInGroup.i32",
-            Attr::ReadNone,
-            self.s.t.i32,
-            96,
-            &[],
-        );
+        // When an emulated mesh wave is split, outputs must follow the same
+        // console lane assignment as mbcnt and MergedWaveInfo.
+        let f = if self.mesh_emu.is_some() && self.halves.is_some() {
+            self.console_thread()
+        } else {
+            self.s.op(
+                e,
+                "flattenedThreadIdInGroup.i32",
+                Attr::ReadNone,
+                self.s.t.i32,
+                96,
+                &[],
+            )
+        };
         self.flat = Some(f);
         f
     }
@@ -14254,6 +14308,36 @@ fn interp_mode(kind: Barycentric) -> Option<u8> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn mesh_lane_index_filter_rejects_cross_lane_access() {
+        fn allowed(words: &[u32], lds: u32, threads: u32) -> bool {
+            let code: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+            let p = crate::ir::build(&code, true, 10).unwrap();
+            let st = crate::structure::structure(&p).unwrap();
+            super::mesh_lane_index_only(&p, &st, threads, lds)
+        }
+        let index = [0xD765_0001, 0x0001_00C1, 0xD766_0001, 0x0002_02C1];
+        let end = 0xBF81_0000;
+        let mut words = index.to_vec();
+        words.push(end);
+        assert!(allowed(&words, 0, 64));
+        assert!(!allowed(&words, 4, 64));
+        assert!(!allowed(&words, 0, 48));
+        let mut first = index.to_vec();
+        first.extend([0x7E18_0501, end]); // v_readfirstlane s12, v1
+        assert!(!allowed(&first, 0, 64));
+        let mut dpp = index.to_vec();
+        dpp.extend([0x3802_02E9, 0xDE54_C101, end]);
+        assert!(!allowed(&dpp, 0, 64));
+        let mut barrier = index.to_vec();
+        barrier.extend([0xBF8A_0000, end]); // s_barrier
+        assert!(!allowed(&barrier, 0, 64));
+        let mut masked = index.to_vec();
+        masked[3] = 0x0002_02C2; // -2 is not the lane-index idiom
+        masked.push(end);
+        assert!(!allowed(&masked, 0, 64));
+    }
     use super::{Lowered, Numeric, Parts, buffer_format, half_shift, lower};
     use crate::native::{
         ComputeIo, HwStage, NativeProgram, ResourceType, RootParam, RootType, StageIo, UsedResource,

@@ -178,6 +178,20 @@ impl Target {
         let _mapping = crate::watch::title_memory_reading();
         let (layout, at, size) = crate::resource::title_texture(resource)?;
         let end = at.checked_add(size).filter(|&end| at != 0 && end > at)?;
+        if !layout.addressable() {
+            // tile() would always return Unsupported before touching title
+            // memory. Avoid queuing the GPU readback and allocating its
+            // staging buffer, but report the layout: this is still missing
+            // functionality, not a successful copy.
+            static SKIPPED: AtomicU64 = AtomicU64::new(0);
+            let n = SKIPPED.fetch_add(1, Ordering::Relaxed) + 1;
+            if n.is_power_of_two() {
+                let kind = crate::resource::texture_kind(resource);
+                tracing::warn!(?kind, desc = ?layout.desc, skipped = n,
+                    "texture readback skipped: console layout is not addressable; title memory was not updated");
+            }
+            return None;
+        }
         let ticket = track(resource as usize, at, end);
         Some(Self { copy, layout, ticket })
     }
@@ -359,7 +373,7 @@ fn land_into(back: &Back, buffer: &ID3D12Resource, at: usize, size: usize, tiled
         let linear = unsafe { std::slice::from_raw_parts(data.cast::<u8>().add(footprint.Offset as usize), len) };
         if let Err(e) = back.layout.tile(tiled, mip, slice, linear, pitch, pitch * rows as usize) {
             static ONCE: std::sync::Once = std::sync::Once::new();
-            ONCE.call_once(|| tracing::warn!(?e, mip, slice, "a texture copied back could not be tiled"));
+            ONCE.call_once(|| tracing::warn!(?e, mip, slice, desc = ?back.layout.desc, "a texture copied back could not be tiled"));
             // SAFETY: mapped above.
             unsafe { buffer.Unmap(0, None) };
             return;

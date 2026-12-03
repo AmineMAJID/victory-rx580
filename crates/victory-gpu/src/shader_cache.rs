@@ -160,12 +160,20 @@ fn build() -> [u8; 32] {
     if let Some(epoch) = wave_cache_epoch(settings[0]) {
         hash.update(epoch);
     }
+    // Only split-wave software mesh translations changed.
+    if let Some(epoch) = mesh_wave_cache_epoch(settings[0], settings[5] != 0) {
+        hash.update(epoch);
+    }
     *hash.finalize().as_bytes()
 }
 
 /// The translator retry policy only changed for 32-lane hosts.
 fn wave_cache_epoch(host_max: u32) -> Option<&'static [u8]> {
     (host_max == 32).then_some(b"wave64-threaded-exact-v1".as_slice())
+}
+
+fn mesh_wave_cache_epoch(host_max: u32, emulated_mesh: bool) -> Option<&'static [u8]> {
+    (host_max == 32 && emulated_mesh).then_some(b"mesh-wave32-lane-index-v1".as_slice())
 }
 
 /// What tells one set of translations from another ([`build`]).
@@ -210,7 +218,7 @@ pub fn precompile(container: &[u8]) -> Result<bool, String> {
         return Err("shader was translated but could not be stored in the cache".to_owned());
     }
     if stale_wave_exceeds_host(&shader, victory_shader::emit::host_settings()[0]) {
-        return Err("translated shader requires a wave larger than the host supports".to_owned());
+        return Err(format!("translated {:?} shader requires a wave larger than the host supports", shader.stage));
     }
     Ok(hit)
 }
@@ -630,6 +638,15 @@ mod tests {
         assert!(wave_cache_epoch(32).is_some());
         for max in [0, 16, 64, 128] {
             assert!(wave_cache_epoch(max).is_none());
+        }
+    }
+
+    #[test]
+    fn mesh_wave_cache_epoch_only_changes_emulated_mesh_on_wave32() {
+        assert!(mesh_wave_cache_epoch(32, true).is_some());
+        assert!(mesh_wave_cache_epoch(32, false).is_none());
+        for max in [0, 16, 64, 128] {
+            assert!(mesh_wave_cache_epoch(max, true).is_none());
         }
     }
 

@@ -1383,6 +1383,17 @@ mod tests {
     }
 
     #[test]
+    fn unaddressable_texture_layout_never_tiles_or_detiles() {
+        let layout = Layout::new(&desc(256, 256, 1, 4, Swizzle::SW_64KB_S_X)).unwrap();
+        assert!(!layout.addressable());
+        let mut tiled = vec![0; layout.size as usize];
+        let mut linear = vec![0; 256 * 256 * 4];
+        assert_eq!(layout.tile(&mut tiled, 0, 0, &linear, 1024, 256 * 1024), Err(Error::Unsupported));
+        assert_eq!(layout.detile(&tiled, 0, 0, &mut linear, 1024, 256 * 1024), Err(Error::Unsupported));
+        assert!(Layout::new(&desc(256, 256, 1, 4, Swizzle::SW_64KB_S)).unwrap().addressable());
+    }
+
+    #[test]
     fn texture_copies_reject_overflowing_pitches() {
         let layout = Layout::new(&desc(4, 2, 1, 4, Swizzle::LINEAR)).unwrap();
         let mut tiled = vec![0; layout.size as usize];

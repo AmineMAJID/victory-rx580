@@ -1170,6 +1170,68 @@ mod tests {
     }
 
     #[test]
+    fn emulated_mesh_splits_only_safe_lane_index_programs_on_wave32_hosts() {
+        use crate::native::{HwStage, MeshIo, NativeProgram, StageIo};
+        use super::container::{self, SigElement};
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                super::lower::TEST_EMULATE_MESH.set(None);
+                super::set_thread_max_wave(None);
+            }
+        }
+        let _reset = Reset;
+        super::lower::TEST_EMULATE_MESH.set(Some(true));
+        let emit = |host: u32, lds_bytes: u32, hi_mask: u32, threads: u32| {
+            super::set_thread_max_wave(Some(host));
+            let words = [
+                0xD765_0001u32, 0x0001_00C1, // v_mbcnt_lo v1, -1, 0
+                0xD766_0001, hi_mask,          // v_mbcnt_hi v1, mask, v1
+                0x7E08_0301,                    // v_mov v4, v1
+                0x7E0A_02F0, 0x7E0C_02F0, 0x7E0E_02F2,
+                0x7E12_0280,
+                0xF800_0941, 0x0000_0009, // primitive
+                0xF800_08CF, 0x0706_0504, // position
+                0xBF81_0000,
+            ];
+            let native = NativeProgram {
+                stage: HwStage::Ms, wave64: true, vgprs: 10, layout: vec![], used: vec![],
+                io: StageIo::Ms(MeshIo { outputs: vec![], clip_cntl: 0, threads,
+                    max_vertices: 64, max_primitives: 64, topology: 2, lds_bytes }),
+                code: words.iter().flat_map(|w| w.to_le_bytes()).collect(),
+            };
+            let output = SigElement { name: "SV_Position".into(), index: 0, kind: 3, comp: 9,
+                interp: 0, row: Some(0), col: 0, cols: 4, usage: 15, half: false };
+            let osg1 = container::signature(&[output], false);
+            let bytes = crate::dxbc::build(&[(super::FourCC::OSG1, &osg1)]);
+            let c = crate::Container::parse(&bytes).unwrap();
+            let p = crate::ir::build(&native.code, native.wave64, native.vgprs).unwrap();
+            let st = crate::structure::structure(&p).unwrap();
+            let res = crate::resource::track(&p, &native.layout, native.stage, Some(&st)).unwrap();
+            let io = crate::io::raise(&p, &native).unwrap();
+            super::emit_program(&c, &native, &p, &st, &io, &res).unwrap()
+        };
+        let (shader, wave) = emit(32, 0, 0x0002_02C1, 64);
+        assert_eq!(wave, Some(32));
+        assert!(shader.mesh_emulation.is_some());
+        let dxil = crate::Container::parse(&shader.dxil).unwrap();
+        let psv = dxil.part(super::FourCC::PSV0).unwrap();
+        assert_eq!(u32::from_le_bytes(psv.data[20..24].try_into().unwrap()), 32);
+        #[cfg(windows)]
+        if let Ok(mut v) = super::validator::Validator::load(super::validator::Validator::default_path().as_deref()) {
+            v.validate(&mut shader.dxil.clone()).expect("emulated mesh wave32 DXIL validation");
+        }
+        let (shader, wave) = emit(64, 0, 0x0002_02C1, 64);
+        assert_eq!(wave, Some(64));
+        assert!(shader.mesh_emulation.is_some());
+        // Shared LDS, an incomplete console wave, and a different mbcnt mask
+        // remain wave64 rather than receiving an unproven conversion.
+        assert_eq!(emit(32, 256, 0x0002_02C1, 64).1, Some(64));
+        assert_eq!(emit(32, 0, 0x0002_02C1, 48).1, Some(64));
+        assert_eq!(emit(32, 0, 0x0002_02C2, 64).1, Some(64));
+    }
+
+    #[test]
     fn cross_wave_branch_barriers_require_explicit_opt_in() {
         use std::ffi::OsStr;
         let check = super::wave_wide_retry_allowed;
